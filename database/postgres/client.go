@@ -36,7 +36,7 @@ func NewWithAwsIam(username, hostname, port, dbname string, config aws.Config) (
 	}
 
 	// Use token based authentication
-	dsn := fmt.Sprintf("host=%s port=%s user=%s password=%s dbname=%s",
+	dsn := fmt.Sprintf("host=%s port=%s user=%s password=%s dbname=%s sslmode=require",
 		hostname, port, username, authToken, dbname,
 	)
 
@@ -62,11 +62,12 @@ func NewWithUsernameAndPassword(username, password, hostname, port, dbname strin
 	// IMPORTANT: Supported by Aurora Serverless clusters
 
 	// Use password based authentication
-	dsn := fmt.Sprintf("postgres://%s:%s@%s:%s/%s?sslmode=prefer",
+	dsn := fmt.Sprintf("postgres://%s:%s@%s:%s/%s?sslmode=require",
 		username, password, hostname, port, dbname,
 	)
 
-	// TODO: either switch to IAM (non-serverless only) or use sslmode=verify-full (download the db cert)
+	// TODO: sslmode=require encrypts but does not verify the server cert. Use
+	// sslmode=verify-full with the RDS CA bundle (sslrootcert) to also prevent MITM.
 	// (https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/AuroraPostgreSQL.Security.html)
 
 	// Try to open a connection pool using the "pgx" driver (instead of "postgres")
