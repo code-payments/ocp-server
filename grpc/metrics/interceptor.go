@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
+	"time"
 
 	grpc_core "google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -23,6 +25,10 @@ const (
 	grpcRequestPackageAttributeKey = "grpc.request.package"
 	grpcRequestServiceAttributeKey = "grpc.request.service"
 	grpcRequestMethodAttributeKey  = "grpc.request.method"
+
+	// grpcRequestReceiveWaitAttributeKey is the time, in milliseconds, a
+	// server-streaming call waited for its request before its trace started.
+	grpcRequestReceiveWaitAttributeKey = "grpc.request.receiveWaitMs"
 
 	grpcResponseStatusCodeAttributeKey      = "grpc.response.statusCode"
 	grpcResponseStatusMessageAttributeKey   = "grpc.response.statusMessage"
@@ -162,38 +168,101 @@ func StreamServerInterceptor(provider metrics.Provider, userAgentNames ...string
 		// in downstream code.
 		ctx := context.WithValue(ss.Context(), metrics.ProviderContextKey, provider)
 
-		trace := startProviderTrace(ctx, provider, info.FullMethod)
-		defer trace.End()
+		wrapped := &wrappedStream{
+			ServerStream:   ss,
+			ctx:            ctx,
+			provider:       provider,
+			fullMethod:     info.FullMethod,
+			userAgentNames: userAgentNames,
+			openedAt:       time.Now(),
+		}
 
-		ctx = metrics.NewContext(ctx, trace)
+		// gRPC reads a unary call's request before any interceptor runs, but a
+		// server-streaming call's single request is read inside the handler, so
+		// a trace started here would count the time the client takes to send it
+		// as server time. Its trace starts when that first read returns instead,
+		// and the wait is recorded as an attribute. A stream the client writes to
+		// keeps its trace from the open: waiting on the client is part of how it
+		// works, and its handler takes the stream's context before its first
+		// read, so a trace started later would miss everything done under it.
+		if info.IsClientStream {
+			wrapped.ensureTrace()
+		}
 
-		includeParsedFullMethodName(trace, info.FullMethod)
-		includeClientMetadata(ctx, trace, userAgentNames)
+		// The trace is started here, if not yet, so a call that ends before its
+		// first read or send is still traced with its status.
+		defer func() {
+			wrapped.ensureTrace().End()
+		}()
 
-		err := handler(srv, newWrappedStream(ctx, trace, ss))
-		includeGRPCStatusCode(trace, err)
+		err := handler(srv, wrapped)
+		includeGRPCStatusCode(wrapped.ensureTrace(), err)
 		return err
 	}
 }
 
+// wrappedStream carries the call's trace. Until the trace starts, Context
+// returns a context without it.
 type wrappedStream struct {
+	grpc_core.ServerStream
+
+	provider       metrics.Provider
+	fullMethod     string
+	userAgentNames []string
+	openedAt       time.Time
+
+	mu    sync.Mutex
 	ctx   context.Context
 	trace metrics.Trace
-	grpc_core.ServerStream
 }
 
 func (w *wrappedStream) Context() context.Context {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
 	return w.ctx
+}
+
+func (w *wrappedStream) RecvMsg(m interface{}) error {
+	err := w.ServerStream.RecvMsg(m)
+
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if w.trace == nil {
+		trace := w.ensureTraceLocked()
+		trace.AddAttribute(grpcRequestReceiveWaitAttributeKey, float64(time.Since(w.openedAt))/float64(time.Millisecond))
+	}
+
+	return err
 }
 
 func (w *wrappedStream) SendMsg(m interface{}) error {
 	reflected := m.(proto.Message).ProtoReflect()
-	includeOcpResultCodeForServerStreamCall(w.trace, reflected)
+	includeOcpResultCodeForServerStreamCall(w.ensureTrace(), reflected)
 	return w.ServerStream.SendMsg(m)
 }
 
-func newWrappedStream(ctx context.Context, trace metrics.Trace, wrapped grpc_core.ServerStream) grpc_core.ServerStream {
-	return &wrappedStream{ctx, trace, wrapped}
+// ensureTrace returns the call's trace, starting it first if it hasn't
+// started.
+func (w *wrappedStream) ensureTrace() metrics.Trace {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	return w.ensureTraceLocked()
+}
+
+func (w *wrappedStream) ensureTraceLocked() metrics.Trace {
+	if w.trace != nil {
+		return w.trace
+	}
+
+	w.trace = startProviderTrace(w.ctx, w.provider, w.fullMethod)
+	includeParsedFullMethodName(w.trace, w.fullMethod)
+	includeClientMetadata(w.ctx, w.trace, w.userAgentNames)
+	w.ctx = metrics.NewContext(w.ctx, w.trace)
+
+	return w.trace
 }
 
 func startProviderTrace(ctx context.Context, provider metrics.Provider, fullMethod string) metrics.Trace {
