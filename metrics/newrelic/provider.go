@@ -100,6 +100,13 @@ func (t *Trace) End() {
 	t.txn.End()
 }
 
+// NewGoroutine implements metrics.GoroutineTrace with the transaction's
+// NewGoroutine: each goroutine recording into a transaction needs a reference
+// of its own, or spans ended out of order on a shared one are dropped.
+func (t *Trace) NewGoroutine() metrics.Trace {
+	return &Trace{txn: t.txn.NewGoroutine()}
+}
+
 // Unwrap returns the underlying New Relic transaction for advanced use cases
 func (t *Trace) Unwrap() *newrelic.Transaction {
 	return t.txn
