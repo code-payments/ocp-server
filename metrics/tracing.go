@@ -44,6 +44,35 @@ type ContextEnricher interface {
 	EnrichContext(ctx context.Context) context.Context
 }
 
+// GoroutineTrace is an optional interface for traces that each goroutine
+// recording into them must hold a reference of its own to (see
+// NewGoroutineContext). New Relic's are such traces: a transaction reference
+// keeps a stack of its open spans and drops a span that ends out of order on
+// it, so goroutines that share one reference lose one another's spans.
+type GoroutineTrace interface {
+	// NewGoroutine returns a reference to the same trace for one new
+	// goroutine to record into.
+	NewGoroutine() Trace
+}
+
+// NewGoroutineContext returns the context one new goroutine is to use in
+// place of ctx: the same trace, as a reference of the goroutine's own when the
+// trace needs one (see GoroutineTrace). Call it once for each goroutine
+// started with a context that may carry a trace, such as each goroutine of an
+// errgroup fanning out a request's reads, and use only the returned context
+// in that goroutine. It may be called before the goroutine starts or inside
+// it. ctx is returned unchanged when it carries no such trace.
+//
+// A goroutine's spans have the trace's root as their parent, not a span that
+// was open where the goroutine was started.
+func NewGoroutineContext(ctx context.Context) context.Context {
+	trace, ok := TraceFromContext(ctx).(GoroutineTrace)
+	if !ok {
+		return ctx
+	}
+	return NewContext(ctx, trace.NewGoroutine())
+}
+
 // TraceMethodCall traces a method call with a given struct/package and method names
 func TraceMethodCall(ctx context.Context, structOrPackageName, methodName string) *MethodTracer {
 	trace := TraceFromContext(ctx)
