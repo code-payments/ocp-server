@@ -712,8 +712,9 @@ func newSwapId(t *testing.T) *commonpb.SwapId {
 // with a fresh swap authority
 func (e *testEnv) reserveSwapRequest(t *testing.T, owner, fromMint, toMint *common.Account, swapAmount, feeAmount uint64) *statefulSwapRequest {
 	return &statefulSwapRequest{
-		owner:         owner,
-		swapAuthority: e.newAccount(t),
+		owner:              owner,
+		swapAuthority:      e.newAccount(t),
+		transactionVersion: 1,
 		reserve: &transactionpb.StatefulSwapRequest_Initiate_ReserveSwapClientParameters{
 			Id:            newSwapId(t),
 			FromMint:      fromMint.ToProto(),
@@ -730,8 +731,9 @@ func (e *testEnv) reserveSwapRequest(t *testing.T, owner, fromMint, toMint *comm
 // fresh destination owner, funded by a SubmitIntent payment
 func (e *testEnv) stablecoinSwapRequest(t *testing.T, owner *common.Account, swapAmount uint64) *statefulSwapRequest {
 	return &statefulSwapRequest{
-		owner:         owner,
-		swapAuthority: e.newAccount(t),
+		owner:              owner,
+		swapAuthority:      e.newAccount(t),
+		transactionVersion: 1,
 		stablecoin: &transactionpb.StatefulSwapRequest_Initiate_CoinbaseStableSwapperClientParameters{
 			Id:               newSwapId(t),
 			FromMint:         common.CoreMintAccount.ToProto(),
@@ -1744,7 +1746,8 @@ type statelessSwapResult struct {
 // core mint VM deposit account
 func (e *testEnv) statelessSwapRequest(t *testing.T, owner *common.Account, swapAmount uint64) *statelessSwapRequest {
 	return &statelessSwapRequest{
-		owner: owner,
+		owner:              owner,
+		transactionVersion: 1,
 		params: &transactionpb.StatelessSwapRequest_Initiate_CoinbaseStableSwapperClientParameters{
 			FromMint:    usdcMint(t),
 			ToMint:      common.CoreMintAccount.ToProto(),
@@ -2228,7 +2231,7 @@ func TestStatefulSwap_Reserve_HappyPath(t *testing.T) {
 			},
 		},
 	} {
-		for _, transactionVersion := range []uint32{0, 1} {
+		for _, transactionVersion := range []uint32{1} {
 			name := fmt.Sprintf("%s v%d", tc.flow, transactionVersion)
 			if tc.withFee {
 				name = fmt.Sprintf("%s with fee v%d", tc.flow, transactionVersion)
@@ -2247,13 +2250,8 @@ func TestStatefulSwap_Reserve_HappyPath(t *testing.T) {
 				assert.Equal(t, common.GetSubsidizer().PublicKey().ToBytes(), params.Payer.Value)
 				assert.Equal(t, fmt.Sprintf("%s_v%d", tc.flow, transactionVersion), params.MemoValue)
 				assert.Equal(t, selectSwapTransactionVersion(transactionVersion), result.expectedTxn.Message.Version)
-				if transactionVersion == 1 {
-					assert.Empty(t, params.Alts)
-					require.NotNil(t, params.TransactionConfig)
-				} else {
-					assert.NotEmpty(t, params.Alts)
-					assert.Nil(t, params.TransactionConfig)
-				}
+				assert.Empty(t, params.Alts)
+				require.NotNil(t, params.TransactionConfig)
 				if tc.withFee {
 					assert.Equal(t, common.CoreMintFeesAccount.PublicKey().ToBytes(), params.FeeDestination.Value)
 				}
@@ -2705,7 +2703,7 @@ func TestStatefulSwap_Reserve_Antispam(t *testing.T) {
 //
 
 func TestStatefulSwap_ReserveNewCurrency_HappyPath(t *testing.T) {
-	for _, transactionVersion := range []uint32{0, 1} {
+	for _, transactionVersion := range []uint32{1} {
 		t.Run(fmt.Sprintf("v%d", transactionVersion), func(t *testing.T) {
 			for _, tc := range []struct {
 				name          string
@@ -2943,20 +2941,10 @@ func TestStatefulSwap_ReserveNewCurrency_Validation(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
 		treasuryFunded bool
-		versions       []uint32 // Both versions when empty
+		versions       []uint32 // v1 when empty
 		setup          func(t *testing.T, f *reserveSwapFixture, req *statefulSwapRequest)
 		verify         func(t *testing.T, result *statefulSwapResult, transactionVersion uint32)
 	}{
-		{
-			name:     "core mint owner isn't the swap authority",
-			versions: []uint32{0},
-			setup: func(t *testing.T, f *reserveSwapFixture, req *statefulSwapRequest) {
-				req.swapAuthority = f.env.newAccount(t)
-			},
-			verify: func(t *testing.T, result *statefulSwapResult, transactionVersion uint32) {
-				result.requireInvalidSwap(t, "owner must be swap authority")
-			},
-		},
 		{
 			// The owner's core mint ATA could be pre-funded so closing it fails
 			name:     "core mint owner is the swap authority",
@@ -3122,7 +3110,7 @@ func TestStatefulSwap_ReserveNewCurrency_Validation(t *testing.T) {
 	} {
 		versions := tc.versions
 		if len(versions) == 0 {
-			versions = []uint32{0, 1}
+			versions = []uint32{1}
 		}
 		for _, transactionVersion := range versions {
 			t.Run(fmt.Sprintf("v%d/%s", transactionVersion, tc.name), func(t *testing.T) {
@@ -3170,7 +3158,7 @@ func newStablecoinSwapFixture(t *testing.T, overrides ...func(*testOverrides)) (
 }
 
 func TestStatefulSwap_Stablecoin_HappyPath(t *testing.T) {
-	for _, transactionVersion := range []uint32{0, 1} {
+	for _, transactionVersion := range []uint32{1} {
 		t.Run(fmt.Sprintf("txn v%d", transactionVersion), func(t *testing.T) {
 			env, owner := newStablecoinSwapFixture(t, withAntispamChecks())
 
@@ -3500,8 +3488,9 @@ func TestStatefulSwap_Reserve_DependencyFailures(t *testing.T) {
 			name:     "new currency swap save",
 			inCommit: true,
 			setup: func(t *testing.T, f *reserveSwapFixture) *statefulSwapRequest {
-				req := f.env.reserveSwapRequest(t, f.owner, common.CoreMintAccount, f.env.newCurrencyAwaitingPurchase(t, f.owner), defaultNewCurrencyPurchaseQuarks, defaultNewCurrencyFeeQuarks)
-				req.swapAuthority = f.owner
+				purchaseQuarks, feeQuarks := newCurrencyLaunchQuarks(1)
+				req := f.env.reserveSwapRequest(t, f.owner, common.CoreMintAccount, f.env.newCurrencyAwaitingPurchase(t, f.owner), purchaseQuarks, feeQuarks)
+				req.swapAuthority = newCurrencySwapAuthority(t, f.env, f.owner, common.CoreMintAccount, 1)
 				f.env.data.injectErr("SaveSwap", errInjected)
 				return req
 			},
@@ -3531,8 +3520,9 @@ func TestStatefulSwap_Reserve_DependencyFailures(t *testing.T) {
 		// The last write in the swap DB commit. Rolling back the swap and nonce
 		// is left to the DB transaction.
 		f := newReserveSwapFixture(t)
-		req := f.env.reserveSwapRequest(t, f.owner, common.CoreMintAccount, f.env.newCurrencyAwaitingPurchase(t, f.owner), defaultNewCurrencyPurchaseQuarks, defaultNewCurrencyFeeQuarks)
-		req.swapAuthority = f.owner
+		purchaseQuarks, feeQuarks := newCurrencyLaunchQuarks(1)
+		req := f.env.reserveSwapRequest(t, f.owner, common.CoreMintAccount, f.env.newCurrencyAwaitingPurchase(t, f.owner), purchaseQuarks, feeQuarks)
+		req.swapAuthority = newCurrencySwapAuthority(t, f.env, f.owner, common.CoreMintAccount, 1)
 		f.env.data.injectErr("SaveCurrencyMetadata", errInjected)
 
 		f.env.statefulSwap(t, req).requireStatusCode(t, codes.Internal)
@@ -4267,8 +4257,9 @@ func TestStatelessSwap_ClientReceiveTimeout(t *testing.T) {
 	require.NoError(t, err)
 
 	initiate := &transactionpb.StatelessSwapRequest_Initiate{
-		Kind:  &transactionpb.StatelessSwapRequest_Initiate_Stablecoin{Stablecoin: req.params},
-		Owner: owner.ToProto(),
+		Kind:               &transactionpb.StatelessSwapRequest_Initiate_Stablecoin{Stablecoin: req.params},
+		Owner:              owner.ToProto(),
+		TransactionVersion: req.transactionVersion,
 	}
 	initiate.Signature = env.signProto(t, owner, initiate)
 	require.NoError(t, stream.Send(&transactionpb.StatelessSwapRequest{
@@ -4285,7 +4276,7 @@ func TestStatelessSwap_ClientReceiveTimeout(t *testing.T) {
 }
 
 func TestStatelessSwap_HappyPath(t *testing.T) {
-	for _, transactionVersion := range []uint32{0, 1} {
+	for _, transactionVersion := range []uint32{1} {
 		t.Run(fmt.Sprintf("txn v%d", transactionVersion), func(t *testing.T) {
 			env, owner := newStatelessSwapFixture(t, withAntispamChecks())
 
@@ -4702,6 +4693,61 @@ func TestStatelessSwap_TransactionVersionV1Accepted(t *testing.T) {
 	require.Equal(t, "source mint must be usdc", resp.GetError().ErrorDetails[0].GetReasonString().Reason)
 }
 
+func TestStatefulSwap_V0TransactionDenied(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		newRequest func(t *testing.T, f *reserveSwapFixture) *statefulSwapRequest
+	}{
+		{
+			name: "reserve existing currency",
+			newRequest: func(t *testing.T, f *reserveSwapFixture) *statefulSwapRequest {
+				return f.buyRequest(t)
+			},
+		},
+		{
+			name: "reserve new currency",
+			newRequest: func(t *testing.T, f *reserveSwapFixture) *statefulSwapRequest {
+				purchaseQuarks, feeQuarks := newCurrencyLaunchQuarks(0)
+				req := f.env.reserveSwapRequest(t, f.owner, common.CoreMintAccount, f.env.newCurrencyAwaitingPurchase(t, f.owner), purchaseQuarks, feeQuarks)
+				req.swapAuthority = f.owner
+				return req
+			},
+		},
+		{
+			name: "stablecoin",
+			newRequest: func(t *testing.T, f *reserveSwapFixture) *statefulSwapRequest {
+				f.env.setupCoinbasePool(t, common.ToCoreMintQuarks(1_000_000))
+				return f.env.stablecoinSwapRequest(t, f.owner, common.ToCoreMintQuarks(10))
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newReserveSwapFixture(t, withAntispamChecks())
+			req := tc.newRequest(t, f)
+			req.transactionVersion = 0
+
+			before := f.snapshot(t)
+			result := f.env.statefulSwap(t, req)
+			result.requireDenied(t, "v0 swap transactions are no longer supported")
+			f.env.requireNoSwapChanges(t, before, result)
+			assert.Empty(t, f.env.antispamIntegration.getCalls())
+		})
+	}
+}
+
+func TestStatelessSwap_V0TransactionDenied(t *testing.T) {
+	env, owner := newStatelessSwapFixture(t, withAntispamChecks())
+
+	req := env.statelessSwapRequest(t, owner, 25*1_000_000)
+	req.transactionVersion = 0
+
+	before := env.swapSnapshot(t, []*common.Account{owner})
+	result := env.statelessSwap(t, req)
+	result.requireDenied(t, "v0 swap transactions are no longer supported")
+	env.requireNothingSubmitted(t, before)
+	assert.Empty(t, env.antispamIntegration.getCalls())
+}
+
 // First 315 bytes of the mainnet Coinbase Stable Swapper liquidity pool, which
 // is 2107 bytes with the remainder zeroed. Copied from the
 // coinbasestableswapper package tests.
@@ -4987,7 +5033,7 @@ func TestStatefulSwap_ReserveExistingCurrency_TransactionVersions(t *testing.T) 
 	owner := env.newFundedUser(t, common.ToCoreMintQuarks(100), mint)
 	env.reserveTimelockMemory(t, owner, mint)
 
-	for _, transactionVersion := range []uint32{0, 1} {
+	for _, transactionVersion := range []uint32{1} {
 		t.Run(fmt.Sprintf("v%d", transactionVersion), func(t *testing.T) {
 			resp := env.initiateReserveSwap(t, owner, env.newAccount(t), &transactionpb.StatefulSwapRequest_Initiate_ReserveSwapClientParameters{
 				Id:            &commonpb.SwapId{Value: testutil.NewRandomAccount(t).PublicKey().ToBytes()},
@@ -5001,16 +5047,10 @@ func TestStatefulSwap_ReserveExistingCurrency_TransactionVersions(t *testing.T) 
 
 			serverParameters := resp.GetServerParameters().GetReserveExistingCurrency()
 			require.NotNil(t, serverParameters)
-			if transactionVersion == 1 {
-				require.NotNil(t, serverParameters.TransactionConfig)
-				assert.NotZero(t, serverParameters.TransactionConfig.ComputeUnitLimit)
-				assert.Empty(t, serverParameters.Alts)
-				assert.Equal(t, "buy_v1", serverParameters.MemoValue)
-			} else {
-				assert.Nil(t, serverParameters.TransactionConfig)
-				assert.NotEmpty(t, serverParameters.Alts)
-				assert.Equal(t, "buy_v0", serverParameters.MemoValue)
-			}
+			require.NotNil(t, serverParameters.TransactionConfig)
+			assert.NotZero(t, serverParameters.TransactionConfig.ComputeUnitLimit)
+			assert.Empty(t, serverParameters.Alts)
+			assert.Equal(t, "buy_v1", serverParameters.MemoValue)
 		})
 	}
 }

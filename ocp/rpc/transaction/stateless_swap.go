@@ -79,6 +79,10 @@ func (s *transactionServer) StatelessSwap(streamer transactionpb.Transaction_Sta
 
 	log = log.With(zap.Uint32("transaction_version", initiateReq.TransactionVersion))
 
+	if err := validateSwapTransactionVersion(initiateReq.TransactionVersion); err != nil {
+		return handleStatelessSwapError(streamer, err)
+	}
+
 	switch initiateReq.GetKind().(type) {
 	case *transactionpb.StatelessSwapRequest_Initiate_Stablecoin:
 		log = log.With(zap.String("kind", "stablecoin"))

@@ -1597,3 +1597,12 @@ func selectSwapTransactionVersion(requested uint32) solana.MessageVersion {
 	}
 	return solana.MessageVersion0
 }
+
+// validateSwapTransactionVersion denies swaps that would use the v0 transaction
+// format. All swap flows must use v1 transactions.
+func validateSwapTransactionVersion(requested uint32) error {
+	if selectSwapTransactionVersion(requested) != solana.MessageVersion1 {
+		return NewSwapDeniedError("v0 swap transactions are no longer supported")
+	}
+	return nil
+}
