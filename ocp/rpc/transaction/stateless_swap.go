@@ -6,7 +6,6 @@ import (
 	"crypto/ed25519"
 
 	"github.com/mr-tron/base58/base58"
-	"github.com/pkg/errors"
 	"go.uber.org/zap"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -23,7 +22,6 @@ import (
 	transaction_util "github.com/code-payments/ocp-server/ocp/transaction"
 	"github.com/code-payments/ocp-server/protoutil"
 	"github.com/code-payments/ocp-server/solana"
-	compute_budget "github.com/code-payments/ocp-server/solana/computebudget"
 	"github.com/code-payments/ocp-server/solana/memo"
 	"github.com/code-payments/ocp-server/solana/token"
 	"github.com/code-payments/ocp-server/usdc"
@@ -38,8 +36,7 @@ const (
 	// derivation, at 1,500 CU per bump below 255.
 	statelessSwapComputeUnitLimit = 100_000
 	statelessSwapComputeUnitPrice = 10_000
-	statelessSwapMemoValueV0      = "coinbase_stable_swapper_v0"
-	statelessSwapMemoValueV1      = "coinbase_stable_swapper_v1"
+	statelessSwapMemoValue        = "coinbase_stable_swapper_v1"
 )
 
 func (s *transactionServer) StatelessSwap(streamer transactionpb.Transaction_StatelessSwapServer) error {
@@ -273,11 +270,7 @@ func (s *transactionServer) handleStablecoinStatelessSwap(
 		return handleStatelessSwapError(streamer, err)
 	}
 
-	transactionVersion := selectSwapTransactionVersion(initiateReq.TransactionVersion)
-	log = log.With(zap.String("selected_transaction_version", transactionVersion.String()))
-
 	txn, serverParameters, err := makeStatelessSwapTransaction(
-		transactionVersion,
 		blockhash,
 		feeRecipient,
 		createDepositAtaIxn,
@@ -406,67 +399,37 @@ func (s *transactionServer) handleStablecoinStatelessSwap(
 	}))
 }
 
-// makeStatelessSwapTransaction builds the unsigned stateless swap transaction
-// and the server parameters clients need to build the same one. A v1
-// transaction has no ALTs or ComputeBudget instructions, and carries the
-// compute budget in its transaction config instead.
+// makeStatelessSwapTransaction builds the unsigned v1 stateless swap
+// transaction and the server parameters clients need to build the same one
 func makeStatelessSwapTransaction(
-	version solana.MessageVersion,
 	blockhash solana.Blockhash,
 	poolFeeRecipient *common.Account,
 	createDepositAtaIxn solana.Instruction,
 	coinbaseSwapIxn solana.Instruction,
 ) (solana.Transaction, *transactionpb.StatelessSwapResponse_ServerParameters_CoinbaseStableSwapperServerParameter, error) {
-	serverParameters := &transactionpb.StatelessSwapResponse_ServerParameters_CoinbaseStableSwapperServerParameter{
-		Payer:            common.GetSubsidizer().ToProto(),
-		Blockhash:        &commonpb.Blockhash{Value: blockhash[:]},
-		PoolFeeRecipient: poolFeeRecipient.ToProto(),
+	config := transaction_util.NewV1TransactionConfig(
+		statelessSwapComputeUnitLimit,
+		statelessSwapComputeUnitPrice,
+		transaction_util.CoinbaseSwapLoadedAccountsDataSizeLimit,
+	)
+
+	txn, err := solana.NewV1Transaction(
+		common.GetSubsidizer().PublicKey().ToBytes(),
+		config,
+		memo.Instruction(statelessSwapMemoValue),
+		createDepositAtaIxn,
+		coinbaseSwapIxn,
+	)
+	if err != nil {
+		return solana.Transaction{}, nil, err
 	}
 
-	var txn solana.Transaction
-	switch version {
-	case solana.MessageVersion0:
-		alts := []solana.AddressLookupTable{transaction_util.GetAltForCoreMint()}
-
-		txn = solana.NewV0Transaction(
-			common.GetSubsidizer().PublicKey().ToBytes(),
-			alts,
-			[]solana.Instruction{
-				compute_budget.SetComputeUnitLimit(statelessSwapComputeUnitLimit),
-				compute_budget.SetComputeUnitPrice(statelessSwapComputeUnitPrice),
-				memo.Instruction(statelessSwapMemoValueV0),
-				createDepositAtaIxn,
-				coinbaseSwapIxn,
-			},
-		)
-
-		serverParameters.MemoValue = statelessSwapMemoValueV0
-		serverParameters.Alts = transaction_util.ToProtoAlts(alts)
-		serverParameters.ComputeUnitLimit = statelessSwapComputeUnitLimit
-		serverParameters.ComputeUnitPrice = statelessSwapComputeUnitPrice
-	case solana.MessageVersion1:
-		config := transaction_util.NewV1TransactionConfig(
-			statelessSwapComputeUnitLimit,
-			statelessSwapComputeUnitPrice,
-			transaction_util.CoinbaseSwapLoadedAccountsDataSizeLimit,
-		)
-
-		var err error
-		txn, err = solana.NewV1Transaction(
-			common.GetSubsidizer().PublicKey().ToBytes(),
-			config,
-			memo.Instruction(statelessSwapMemoValueV1),
-			createDepositAtaIxn,
-			coinbaseSwapIxn,
-		)
-		if err != nil {
-			return solana.Transaction{}, nil, err
-		}
-
-		serverParameters.MemoValue = statelessSwapMemoValueV1
-		serverParameters.TransactionConfig = transaction_util.ToProtoTransactionConfig(config)
-	default:
-		return solana.Transaction{}, nil, errors.Errorf("unsupported transaction version: %s", version)
+	serverParameters := &transactionpb.StatelessSwapResponse_ServerParameters_CoinbaseStableSwapperServerParameter{
+		Payer:             common.GetSubsidizer().ToProto(),
+		Blockhash:         &commonpb.Blockhash{Value: blockhash[:]},
+		PoolFeeRecipient:  poolFeeRecipient.ToProto(),
+		MemoValue:         statelessSwapMemoValue,
+		TransactionConfig: transaction_util.ToProtoTransactionConfig(config),
 	}
 
 	txn.SetBlockhash(blockhash)

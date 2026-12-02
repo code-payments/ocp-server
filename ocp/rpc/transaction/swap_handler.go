@@ -14,7 +14,6 @@ import (
 	transaction_util "github.com/code-payments/ocp-server/ocp/transaction"
 	vm_util "github.com/code-payments/ocp-server/ocp/vm"
 	"github.com/code-payments/ocp-server/solana"
-	compute_budget "github.com/code-payments/ocp-server/solana/computebudget"
 	"github.com/code-payments/ocp-server/solana/currencycreator"
 	"github.com/code-payments/ocp-server/solana/memo"
 	"github.com/code-payments/ocp-server/solana/system"
@@ -26,13 +25,9 @@ import (
 // todo: Move transaction-related stuff to the transaction utility package
 
 type SwapHandler interface {
-	// GetAlts returns the set of ALTs that should be used for v0 transaction
-	// construction. It returns nil for v1 transactions.
-	GetAlts(ctx context.Context) ([]solana.AddressLookupTable, error)
-
-	// GetTransactionConfig returns the v1 transaction config, or nil when the
-	// handler builds a v0 transaction. It's only valid after MakeInstructions.
-	GetTransactionConfig() *solana.TransactionConfig
+	// GetTransactionConfig returns the v1 transaction config. It's only valid
+	// after MakeInstructions.
+	GetTransactionConfig() solana.TransactionConfig
 
 	// GetServerParameter gets the server parameters to return to client for the swap
 	GetServerParameters() *transactionpb.StatefulSwapResponse_ServerParameters
@@ -41,73 +36,38 @@ type SwapHandler interface {
 	MakeInstructions(ctx context.Context) ([]solana.Instruction, error)
 }
 
-// makeStatefulSwapTransaction builds the unsigned swap transaction in the
-// handler's transaction version. The caller sets the blockhash.
+// makeStatefulSwapTransaction builds the unsigned v1 swap transaction. The
+// caller sets the blockhash.
 func makeStatefulSwapTransaction(ctx context.Context, h SwapHandler) (solana.Transaction, error) {
 	ixns, err := h.MakeInstructions(ctx)
 	if err != nil {
 		return solana.Transaction{}, err
 	}
 
-	payer := common.GetSubsidizer().PublicKey().ToBytes()
-
-	if config := h.GetTransactionConfig(); config != nil {
-		return solana.NewV1Transaction(payer, *config, ixns...)
-	}
-
-	alts, err := h.GetAlts(ctx)
-	if err != nil {
-		return solana.Transaction{}, err
-	}
-	return solana.NewV0Transaction(payer, alts, ixns), nil
+	return solana.NewV1Transaction(common.GetSubsidizer().PublicKey().ToBytes(), h.GetTransactionConfig(), ixns...)
 }
 
 // swapMemoValue returns the memo for a swap flow, suffixed with the
 // transaction version
-func swapMemoValue(flow string, transactionVersion solana.MessageVersion) string {
-	if transactionVersion == solana.MessageVersion1 {
-		return flow + "_v1"
-	}
-	return flow + "_v0"
-}
-
-// swapComputeBudgetInstructions returns the ComputeBudget instructions for a
-// v0 swap transaction. v1 transactions carry the compute unit limit and
-// priority fee in the transaction config instead.
-func swapComputeBudgetInstructions(transactionVersion solana.MessageVersion, computeUnitLimit uint32, computeUnitPrice uint64) []solana.Instruction {
-	if transactionVersion == solana.MessageVersion1 {
-		return nil
-	}
-	return []solana.Instruction{
-		compute_budget.SetComputeUnitLimit(computeUnitLimit),
-		compute_budget.SetComputeUnitPrice(computeUnitPrice),
-	}
+func swapMemoValue(flow string) string {
+	return flow + "_v1"
 }
 
 // reserveSwapTransactionConfig returns the v1 transaction config for a reserve
-// swap on an existing currency, or nil for v0
-func reserveSwapTransactionConfig(transactionVersion solana.MessageVersion, computeUnitLimit uint32, computeUnitPrice uint64) *solana.TransactionConfig {
-	if transactionVersion != solana.MessageVersion1 {
-		return nil
-	}
-
-	config := transaction_util.NewV1TransactionConfig(
+// swap on an existing currency
+func reserveSwapTransactionConfig(computeUnitLimit uint32, computeUnitPrice uint64) solana.TransactionConfig {
+	return transaction_util.NewV1TransactionConfig(
 		computeUnitLimit,
 		computeUnitPrice,
 		transaction_util.ReserveSwapLoadedAccountsDataSizeLimit,
 	)
-	return &config
 }
 
 // newReserveExistingCurrencyServerParameters builds the server parameters for
-// a reserve swap on an existing currency. v1 sets the transaction config, and
-// v0 sets the ALTs and compute budget.
+// a reserve swap on an existing currency
 func newReserveExistingCurrencyServerParameters(
 	selectedNonce *transaction_util.Nonce,
-	config *solana.TransactionConfig,
-	alts []solana.AddressLookupTable,
-	computeUnitLimit uint32,
-	computeUnitPrice uint64,
+	config solana.TransactionConfig,
 	memoValue string,
 	memoryAccount *common.Account,
 	memoryIndex uint16,
@@ -120,14 +80,8 @@ func newReserveExistingCurrencyServerParameters(
 		MemoValue:     memoValue,
 		MemoryAccount: memoryAccount.ToProto(),
 		MemoryIndex:   uint32(memoryIndex),
-	}
 
-	if config != nil {
-		serverParameters.TransactionConfig = transaction_util.ToProtoTransactionConfig(*config)
-	} else {
-		serverParameters.Alts = transaction_util.ToProtoAlts(alts)
-		serverParameters.ComputeUnitLimit = computeUnitLimit
-		serverParameters.ComputeUnitPrice = computeUnitPrice
+		TransactionConfig: transaction_util.ToProtoTransactionConfig(config),
 	}
 
 	if feeDestination != nil {
@@ -150,12 +104,10 @@ type ReserveBuySwapHandler struct {
 	swapAmount      uint64
 	feeAmount       uint64
 
-	alts               []solana.AddressLookupTable
-	selectedNonce      *transaction_util.Nonce
-	transactionVersion solana.MessageVersion
-	computeUnitLimit   uint32
-	computeUnitPrice   uint64
-	memoValue          string
+	selectedNonce    *transaction_util.Nonce
+	computeUnitLimit uint32
+	computeUnitPrice uint64
+	memoValue        string
 
 	feeDestination *common.Account
 	memoryAccount  *common.Account
@@ -169,7 +121,6 @@ func NewReserveBuySwapHandler(
 	mint *common.Account,
 	swapAmount, feeAmount uint64,
 	selectedNonce *transaction_util.Nonce,
-	transactionVersion solana.MessageVersion,
 ) SwapHandler {
 	h := &ReserveBuySwapHandler{
 		data: data,
@@ -180,10 +131,9 @@ func NewReserveBuySwapHandler(
 		swapAmount:      swapAmount,
 		feeAmount:       feeAmount,
 
-		selectedNonce:      selectedNonce,
-		transactionVersion: transactionVersion,
-		computeUnitPrice:   10_000,
-		memoValue:          swapMemoValue("buy", transactionVersion),
+		selectedNonce:    selectedNonce,
+		computeUnitPrice: 10_000,
+		memoValue:        swapMemoValue("buy"),
 	}
 
 	if feeAmount > 0 {
@@ -193,37 +143,14 @@ func NewReserveBuySwapHandler(
 	return h
 }
 
-func (h *ReserveBuySwapHandler) GetAlts(ctx context.Context) ([]solana.AddressLookupTable, error) {
-	if h.transactionVersion == solana.MessageVersion1 {
-		return nil, nil
-	}
-
-	alt, err := transaction_util.GetAltForMint(ctx, h.data, h.mint)
-	if err != nil {
-		return nil, err
-	}
-
-	h.alts = []solana.AddressLookupTable{alt}
-
-	// The fee destination is only available in the core mint's ALT
-	if h.feeDestination != nil {
-		h.alts = append(h.alts, transaction_util.GetAltForCoreMint())
-	}
-
-	return h.alts, nil
-}
-
-func (h *ReserveBuySwapHandler) GetTransactionConfig() *solana.TransactionConfig {
-	return reserveSwapTransactionConfig(h.transactionVersion, h.computeUnitLimit, h.computeUnitPrice)
+func (h *ReserveBuySwapHandler) GetTransactionConfig() solana.TransactionConfig {
+	return reserveSwapTransactionConfig(h.computeUnitLimit, h.computeUnitPrice)
 }
 
 func (h *ReserveBuySwapHandler) GetServerParameters() *transactionpb.StatefulSwapResponse_ServerParameters {
 	return newReserveExistingCurrencyServerParameters(
 		h.selectedNonce,
 		h.GetTransactionConfig(),
-		h.alts,
-		h.computeUnitLimit,
-		h.computeUnitPrice,
 		h.memoValue,
 		h.memoryAccount,
 		h.memoryIndex,
@@ -373,7 +300,6 @@ func (h *ReserveBuySwapHandler) MakeInstructions(ctx context.Context) ([]solana.
 	ixns := []solana.Instruction{
 		system.AdvanceNonce(h.selectedNonce.Account.PublicKey().ToBytes(), common.GetSubsidizer().PublicKey().ToBytes()),
 	}
-	ixns = append(ixns, swapComputeBudgetInstructions(h.transactionVersion, h.computeUnitLimit, h.computeUnitPrice)...)
 	return append(
 		ixns,
 		memo.Instruction(h.memoValue),
@@ -393,12 +319,10 @@ type ReserveSellSwapHandler struct {
 	mint            *common.Account
 	amount          uint64
 
-	alts               []solana.AddressLookupTable
-	selectedNonce      *transaction_util.Nonce
-	transactionVersion solana.MessageVersion
-	computeUnitLimit   uint32
-	computeUnitPrice   uint64
-	memoValue          string
+	selectedNonce    *transaction_util.Nonce
+	computeUnitLimit uint32
+	computeUnitPrice uint64
+	memoValue        string
 
 	memoryAccount *common.Account
 	memoryIndex   uint16
@@ -411,7 +335,6 @@ func NewReserveSellSwapHandler(
 	mint *common.Account,
 	amount uint64,
 	selectedNonce *transaction_util.Nonce,
-	transactionVersion solana.MessageVersion,
 ) SwapHandler {
 	return &ReserveSellSwapHandler{
 		data: data,
@@ -421,37 +344,20 @@ func NewReserveSellSwapHandler(
 		mint:            mint,
 		amount:          amount,
 
-		selectedNonce:      selectedNonce,
-		transactionVersion: transactionVersion,
-		computeUnitPrice:   10_000,
-		memoValue:          swapMemoValue("sell", transactionVersion),
+		selectedNonce:    selectedNonce,
+		computeUnitPrice: 10_000,
+		memoValue:        swapMemoValue("sell"),
 	}
 }
 
-func (h *ReserveSellSwapHandler) GetAlts(ctx context.Context) ([]solana.AddressLookupTable, error) {
-	if h.transactionVersion == solana.MessageVersion1 {
-		return nil, nil
-	}
-
-	alt, err := transaction_util.GetAltForMint(ctx, h.data, h.mint)
-	if err != nil {
-		return nil, err
-	}
-	h.alts = []solana.AddressLookupTable{alt}
-	return h.alts, nil
-}
-
-func (h *ReserveSellSwapHandler) GetTransactionConfig() *solana.TransactionConfig {
-	return reserveSwapTransactionConfig(h.transactionVersion, h.computeUnitLimit, h.computeUnitPrice)
+func (h *ReserveSellSwapHandler) GetTransactionConfig() solana.TransactionConfig {
+	return reserveSwapTransactionConfig(h.computeUnitLimit, h.computeUnitPrice)
 }
 
 func (h *ReserveSellSwapHandler) GetServerParameters() *transactionpb.StatefulSwapResponse_ServerParameters {
 	return newReserveExistingCurrencyServerParameters(
 		h.selectedNonce,
 		h.GetTransactionConfig(),
-		h.alts,
-		h.computeUnitLimit,
-		h.computeUnitPrice,
 		h.memoValue,
 		h.memoryAccount,
 		h.memoryIndex,
@@ -578,7 +484,6 @@ func (h *ReserveSellSwapHandler) MakeInstructions(ctx context.Context) ([]solana
 	ixns := []solana.Instruction{
 		system.AdvanceNonce(h.selectedNonce.Account.PublicKey().ToBytes(), common.GetSubsidizer().PublicKey().ToBytes()),
 	}
-	ixns = append(ixns, swapComputeBudgetInstructions(h.transactionVersion, h.computeUnitLimit, h.computeUnitPrice)...)
 	return append(
 		ixns,
 		memo.Instruction(h.memoValue),
@@ -599,12 +504,10 @@ type ReserveBuySellSwapHandler struct {
 	toMint          *common.Account
 	amount          uint64
 
-	alts               []solana.AddressLookupTable
-	selectedNonce      *transaction_util.Nonce
-	transactionVersion solana.MessageVersion
-	computeUnitLimit   uint32
-	computeUnitPrice   uint64
-	memoValue          string
+	selectedNonce    *transaction_util.Nonce
+	computeUnitLimit uint32
+	computeUnitPrice uint64
+	memoValue        string
 
 	memoryAccount *common.Account
 	memoryIndex   uint16
@@ -618,7 +521,6 @@ func NewReserveBuySellSwapHandler(
 	toMint *common.Account,
 	amount uint64,
 	selectedNonce *transaction_util.Nonce,
-	transactionVersion solana.MessageVersion,
 ) SwapHandler {
 	return &ReserveBuySellSwapHandler{
 		data: data,
@@ -629,41 +531,20 @@ func NewReserveBuySellSwapHandler(
 		toMint:          toMint,
 		amount:          amount,
 
-		selectedNonce:      selectedNonce,
-		transactionVersion: transactionVersion,
-		computeUnitPrice:   10_000,
-		memoValue:          swapMemoValue("buy_sell", transactionVersion),
+		selectedNonce:    selectedNonce,
+		computeUnitPrice: 10_000,
+		memoValue:        swapMemoValue("buy_sell"),
 	}
 }
 
-func (h *ReserveBuySellSwapHandler) GetAlts(ctx context.Context) ([]solana.AddressLookupTable, error) {
-	if h.transactionVersion == solana.MessageVersion1 {
-		return nil, nil
-	}
-
-	alt1, err := transaction_util.GetAltForMint(ctx, h.data, h.fromMint)
-	if err != nil {
-		return nil, err
-	}
-	alt2, err := transaction_util.GetAltForMint(ctx, h.data, h.toMint)
-	if err != nil {
-		return nil, err
-	}
-	h.alts = []solana.AddressLookupTable{alt1, alt2}
-	return h.alts, nil
-}
-
-func (h *ReserveBuySellSwapHandler) GetTransactionConfig() *solana.TransactionConfig {
-	return reserveSwapTransactionConfig(h.transactionVersion, h.computeUnitLimit, h.computeUnitPrice)
+func (h *ReserveBuySellSwapHandler) GetTransactionConfig() solana.TransactionConfig {
+	return reserveSwapTransactionConfig(h.computeUnitLimit, h.computeUnitPrice)
 }
 
 func (h *ReserveBuySellSwapHandler) GetServerParameters() *transactionpb.StatefulSwapResponse_ServerParameters {
 	return newReserveExistingCurrencyServerParameters(
 		h.selectedNonce,
 		h.GetTransactionConfig(),
-		h.alts,
-		h.computeUnitLimit,
-		h.computeUnitPrice,
 		h.memoValue,
 		h.memoryAccount,
 		h.memoryIndex,
@@ -843,7 +724,6 @@ func (h *ReserveBuySellSwapHandler) MakeInstructions(ctx context.Context) ([]sol
 	ixns := []solana.Instruction{
 		system.AdvanceNonce(h.selectedNonce.Account.PublicKey().ToBytes(), common.GetSubsidizer().PublicKey().ToBytes()),
 	}
-	ixns = append(ixns, swapComputeBudgetInstructions(h.transactionVersion, h.computeUnitLimit, h.computeUnitPrice)...)
 	return append(
 		ixns,
 		memo.Instruction(h.memoValue),
@@ -1238,19 +1118,14 @@ func NewReserveCreateAndBuySwapHandler(
 	return h, nil
 }
 
-func (h *ReserveCreateAndBuySwapHandler) GetTransactionConfig() *solana.TransactionConfig {
-	config := h.launch.TransactionConfig(h.computeUnitLimit, h.computeUnitPrice)
-	return &config
-}
-
-func (h *ReserveCreateAndBuySwapHandler) GetAlts(ctx context.Context) ([]solana.AddressLookupTable, error) {
-	return nil, nil
+func (h *ReserveCreateAndBuySwapHandler) GetTransactionConfig() solana.TransactionConfig {
+	return h.launch.TransactionConfig(h.computeUnitLimit, h.computeUnitPrice)
 }
 
 func (h *ReserveCreateAndBuySwapHandler) GetServerParameters() *transactionpb.StatefulSwapResponse_ServerParameters {
 	return &transactionpb.StatefulSwapResponse_ServerParameters{
 		Kind: &transactionpb.StatefulSwapResponse_ServerParameters_ReserveNewCurrency{
-			ReserveNewCurrency: newReserveNewCurrencyV1ServerParameters(h.launch, h.selectedNonce, *h.GetTransactionConfig()),
+			ReserveNewCurrency: newReserveNewCurrencyV1ServerParameters(h.launch, h.selectedNonce, h.GetTransactionConfig()),
 		},
 	}
 }
@@ -1324,17 +1199,12 @@ func NewReserveTreasuryFundedCreateAndBuySwapHandler(
 	}, nil
 }
 
-func (h *ReserveTreasuryFundedCreateAndBuySwapHandler) GetTransactionConfig() *solana.TransactionConfig {
-	config := h.purchase.launch.TransactionConfig(h.computeUnitLimit, h.computeUnitPrice)
-	return &config
-}
-
-func (h *ReserveTreasuryFundedCreateAndBuySwapHandler) GetAlts(ctx context.Context) ([]solana.AddressLookupTable, error) {
-	return nil, nil
+func (h *ReserveTreasuryFundedCreateAndBuySwapHandler) GetTransactionConfig() solana.TransactionConfig {
+	return h.purchase.launch.TransactionConfig(h.computeUnitLimit, h.computeUnitPrice)
 }
 
 func (h *ReserveTreasuryFundedCreateAndBuySwapHandler) GetServerParameters() *transactionpb.StatefulSwapResponse_ServerParameters {
-	return h.purchase.serverParameters(newReserveNewCurrencyV1ServerParameters(h.purchase.launch, h.selectedNonce, *h.GetTransactionConfig()))
+	return h.purchase.serverParameters(newReserveNewCurrencyV1ServerParameters(h.purchase.launch, h.selectedNonce, h.GetTransactionConfig()))
 }
 
 func (h *ReserveTreasuryFundedCreateAndBuySwapHandler) MakeInstructions(ctx context.Context) ([]solana.Instruction, error) {
@@ -1406,12 +1276,10 @@ type CoinbaseStableSwapperSwapHandler struct {
 	swapAmount       uint64
 	feeAmount        uint64
 
-	alts               []solana.AddressLookupTable
-	selectedNonce      *transaction_util.Nonce
-	transactionVersion solana.MessageVersion
-	computeUnitLimit   uint32
-	computeUnitPrice   uint64
-	memoValue          string
+	selectedNonce    *transaction_util.Nonce
+	computeUnitLimit uint32
+	computeUnitPrice uint64
+	memoValue        string
 
 	feeDestination   *common.Account
 	coinbaseAccounts *transaction_util.CoinbaseSwapAccounts
@@ -1427,7 +1295,6 @@ func NewCoinbaseStableSwapperSwapHandler(
 	swapAmount uint64,
 	feeAmount uint64,
 	selectedNonce *transaction_util.Nonce,
-	transactionVersion solana.MessageVersion,
 ) *CoinbaseStableSwapperSwapHandler {
 	return &CoinbaseStableSwapperSwapHandler{
 		data: data,
@@ -1440,36 +1307,21 @@ func NewCoinbaseStableSwapperSwapHandler(
 		swapAmount:       swapAmount,
 		feeAmount:        feeAmount,
 
-		selectedNonce:      selectedNonce,
-		transactionVersion: transactionVersion,
-		computeUnitLimit:   coinbaseStatefulSwapComputeUnitLimit,
-		computeUnitPrice:   coinbaseStatefulSwapComputeUnitPrice,
-		memoValue:          swapMemoValue("coinbase_stable_swapper", transactionVersion),
+		selectedNonce:    selectedNonce,
+		computeUnitLimit: coinbaseStatefulSwapComputeUnitLimit,
+		computeUnitPrice: coinbaseStatefulSwapComputeUnitPrice,
+		memoValue:        swapMemoValue("coinbase_stable_swapper"),
 
 		feeDestination: common.CoreMintFeesAccount,
 	}
 }
 
-func (h *CoinbaseStableSwapperSwapHandler) GetAlts(ctx context.Context) ([]solana.AddressLookupTable, error) {
-	if h.transactionVersion == solana.MessageVersion1 {
-		return nil, nil
-	}
-
-	h.alts = []solana.AddressLookupTable{transaction_util.GetAltForCoreMint()}
-	return h.alts, nil
-}
-
-func (h *CoinbaseStableSwapperSwapHandler) GetTransactionConfig() *solana.TransactionConfig {
-	if h.transactionVersion != solana.MessageVersion1 {
-		return nil
-	}
-
-	config := transaction_util.NewV1TransactionConfig(
+func (h *CoinbaseStableSwapperSwapHandler) GetTransactionConfig() solana.TransactionConfig {
+	return transaction_util.NewV1TransactionConfig(
 		h.computeUnitLimit,
 		h.computeUnitPrice,
 		transaction_util.CoinbaseSwapLoadedAccountsDataSizeLimit,
 	)
-	return &config
 }
 
 func (h *CoinbaseStableSwapperSwapHandler) GetServerParameters() *transactionpb.StatefulSwapResponse_ServerParameters {
@@ -1482,14 +1334,8 @@ func (h *CoinbaseStableSwapperSwapHandler) GetServerParameters() *transactionpb.
 		MemoValue:        h.memoValue,
 		FeeDestination:   h.feeDestination.ToProto(),
 		PoolFeeRecipient: feeRecipient.ToProto(),
-	}
 
-	if config := h.GetTransactionConfig(); config != nil {
-		serverParameters.TransactionConfig = transaction_util.ToProtoTransactionConfig(*config)
-	} else {
-		serverParameters.Alts = transaction_util.ToProtoAlts(h.alts)
-		serverParameters.ComputeUnitLimit = h.computeUnitLimit
-		serverParameters.ComputeUnitPrice = h.computeUnitPrice
+		TransactionConfig: transaction_util.ToProtoTransactionConfig(h.GetTransactionConfig()),
 	}
 
 	return &transactionpb.StatefulSwapResponse_ServerParameters{
@@ -1576,7 +1422,6 @@ func (h *CoinbaseStableSwapperSwapHandler) MakeInstructions(ctx context.Context)
 	ixns := []solana.Instruction{
 		system.AdvanceNonce(h.selectedNonce.Account.PublicKey().ToBytes(), common.GetSubsidizer().PublicKey().ToBytes()),
 	}
-	ixns = append(ixns, swapComputeBudgetInstructions(h.transactionVersion, h.computeUnitLimit, h.computeUnitPrice)...)
 	return append(
 		ixns,
 		memo.Instruction(h.memoValue),
@@ -1588,20 +1433,11 @@ func (h *CoinbaseStableSwapperSwapHandler) MakeInstructions(ctx context.Context)
 	), nil
 }
 
-// selectSwapTransactionVersion picks the Solana transaction version for a swap
-// from the client's requested transaction_version. Older clients leave it
-// unset and build v0.
-func selectSwapTransactionVersion(requested uint32) solana.MessageVersion {
-	if requested == 1 {
-		return solana.MessageVersion1
-	}
-	return solana.MessageVersion0
-}
-
-// validateSwapTransactionVersion denies swaps that would use the v0 transaction
-// format. All swap flows must use v1 transactions.
+// validateSwapTransactionVersion denies swaps that don't use the v1
+// transaction format, including older clients that leave transaction_version
+// unset and build v0 transactions
 func validateSwapTransactionVersion(requested uint32) error {
-	if selectSwapTransactionVersion(requested) != solana.MessageVersion1 {
+	if requested != 1 {
 		return NewSwapDeniedError("v0 swap transactions are no longer supported")
 	}
 	return nil
