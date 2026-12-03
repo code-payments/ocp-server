@@ -190,6 +190,12 @@ Race resistance comes from the balance ledger's predicates inside the intent tra
 **Workers**
 - Implement `Runtime`, follow the per-state loop pattern above, handle context cancellation, and add metrics.
 
+## Commits and PR titles
+
+- Commit subjects and PR titles use conventional commits: `type(scope): summary`, with the summary in the imperative and starting lowercase. Types: `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `chore`, `ci`, `build`. The scope is optional and names the area, e.g. `fix(swap): bound client quark amounts per mint`. Mark a breaking change with `!` after the type or scope.
+- PRs are squash-merged, and GitHub appends `(#N)`. A PR with a single commit lands with that commit's subject; a PR with several lands with the PR title, which then summarizes the whole change. So every commit subject follows the format, not only the PR title.
+- History before December 2026 uses plain imperative titles (`Bound client quark amounts per mint (#289)`). Leave it as it is.
+
 ## API contracts
 
 Protobuf definitions live in [ocp-protobuf-api](https://github.com/code-payments/ocp-protobuf-api); this repo imports the generated Go code. The Geyser client protos are vendored under `ocp/worker/geyser/api` and regenerated with its Makefile.
