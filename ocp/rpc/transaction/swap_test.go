@@ -567,8 +567,6 @@ func (e *testEnv) expectedStatefulSwapTransaction(t *testing.T, req *statefulSwa
 	copy(blockhash[:], protoBlockhash.Value)
 	selectedNonce := &transaction_util.Nonce{Account: nonceAccount, Blockhash: blockhash}
 
-	transactionVersion := selectSwapTransactionVersion(req.transactionVersion)
-
 	var h SwapHandler
 	if req.stablecoin != nil {
 		p := req.stablecoin
@@ -579,7 +577,7 @@ func (e *testEnv) expectedStatefulSwapTransaction(t *testing.T, req *statefulSwa
 		destinationOwner, err := common.NewAccountFromProto(p.DestinationOwner)
 		require.NoError(t, err)
 
-		h = NewCoinbaseStableSwapperSwapHandler(e.data, req.owner, req.swapAuthority, destinationOwner, fromMint, toMint, p.SwapAmount, p.FeeAmount, selectedNonce, transactionVersion)
+		h = NewCoinbaseStableSwapperSwapHandler(e.data, req.owner, req.swapAuthority, destinationOwner, fromMint, toMint, p.SwapAmount, p.FeeAmount, selectedNonce)
 	} else {
 		p := req.reserve
 		fromMint, err := common.NewAccountFromProto(p.FromMint)
@@ -598,20 +596,16 @@ func (e *testEnv) expectedStatefulSwapTransaction(t *testing.T, req *statefulSwa
 		}
 
 		switch {
-		case initializesMint && !isSell && transactionVersion == solana.MessageVersion1:
-			h, err = NewReserveCreateAndBuySwapHandler(e.ctx, e.data, req.owner, req.swapAuthority, toMint, p.SwapAmount, p.FeeAmount, selectedNonce)
 		case initializesMint && !isSell:
-			h, err = NewReserveCreateAndBuyLegacySwapHandler(e.ctx, e.data, req.owner, toMint, p.SwapAmount, p.FeeAmount, selectedNonce)
-		case initializesMint && transactionVersion == solana.MessageVersion1:
-			h, err = NewReserveTreasuryFundedCreateAndBuySwapHandler(e.ctx, e.data, req.owner, fromMint, toMint, p.SwapAmount, p.FeeAmount, e.swapTreasury, defaultNewCurrencyV2PurchaseQuarks, selectedNonce)
+			h, err = NewReserveCreateAndBuySwapHandler(e.ctx, e.data, req.owner, req.swapAuthority, toMint, p.SwapAmount, p.FeeAmount, selectedNonce)
 		case initializesMint:
-			h, err = NewReserveTreasuryFundedCreateAndBuyLegacySwapHandler(e.ctx, e.data, req.owner, fromMint, toMint, p.SwapAmount, p.FeeAmount, e.swapTreasury, defaultNewCurrencyPurchaseQuarks, selectedNonce)
+			h, err = NewReserveTreasuryFundedCreateAndBuySwapHandler(e.ctx, e.data, req.owner, fromMint, toMint, p.SwapAmount, p.FeeAmount, e.swapTreasury, defaultNewCurrencyV2PurchaseQuarks, selectedNonce)
 		case isBuy && isSell:
-			h = NewReserveBuySellSwapHandler(e.data, req.owner, req.swapAuthority, fromMint, toMint, p.SwapAmount, selectedNonce, transactionVersion)
+			h = NewReserveBuySellSwapHandler(e.data, req.owner, req.swapAuthority, fromMint, toMint, p.SwapAmount, selectedNonce)
 		case isBuy:
-			h = NewReserveBuySwapHandler(e.data, req.owner, req.swapAuthority, toMint, p.SwapAmount, p.FeeAmount, selectedNonce, transactionVersion)
+			h = NewReserveBuySwapHandler(e.data, req.owner, req.swapAuthority, toMint, p.SwapAmount, p.FeeAmount, selectedNonce)
 		default:
-			h = NewReserveSellSwapHandler(e.data, req.owner, req.swapAuthority, fromMint, p.SwapAmount, selectedNonce, transactionVersion)
+			h = NewReserveSellSwapHandler(e.data, req.owner, req.swapAuthority, fromMint, p.SwapAmount, selectedNonce)
 		}
 		require.NoError(t, err)
 	}
@@ -712,8 +706,9 @@ func newSwapId(t *testing.T) *commonpb.SwapId {
 // with a fresh swap authority
 func (e *testEnv) reserveSwapRequest(t *testing.T, owner, fromMint, toMint *common.Account, swapAmount, feeAmount uint64) *statefulSwapRequest {
 	return &statefulSwapRequest{
-		owner:         owner,
-		swapAuthority: e.newAccount(t),
+		owner:              owner,
+		swapAuthority:      e.newAccount(t),
+		transactionVersion: 1,
 		reserve: &transactionpb.StatefulSwapRequest_Initiate_ReserveSwapClientParameters{
 			Id:            newSwapId(t),
 			FromMint:      fromMint.ToProto(),
@@ -730,8 +725,9 @@ func (e *testEnv) reserveSwapRequest(t *testing.T, owner, fromMint, toMint *comm
 // fresh destination owner, funded by a SubmitIntent payment
 func (e *testEnv) stablecoinSwapRequest(t *testing.T, owner *common.Account, swapAmount uint64) *statefulSwapRequest {
 	return &statefulSwapRequest{
-		owner:         owner,
-		swapAuthority: e.newAccount(t),
+		owner:              owner,
+		swapAuthority:      e.newAccount(t),
+		transactionVersion: 1,
 		stablecoin: &transactionpb.StatefulSwapRequest_Initiate_CoinbaseStableSwapperClientParameters{
 			Id:               newSwapId(t),
 			FromMint:         common.CoreMintAccount.ToProto(),
@@ -763,7 +759,7 @@ func (e *testEnv) setCurrencyState(t *testing.T, mint *common.Account, state cur
 // launch funded with the core mint needs a distinct, per-swap key to hold its
 // temporary core mint ATA. Every other launch is signed by the owner alone.
 func newCurrencySwapAuthority(t *testing.T, e *testEnv, owner, fromMint *common.Account, transactionVersion uint32) *common.Account {
-	if common.IsCoreMint(fromMint) && selectSwapTransactionVersion(transactionVersion) == solana.MessageVersion1 {
+	if common.IsCoreMint(fromMint) && transactionVersion == 1 {
 		return e.newAccount(t)
 	}
 	return owner
@@ -773,7 +769,7 @@ func newCurrencySwapAuthority(t *testing.T, e *testEnv, owner, fromMint *common.
 // purchases with and is charged as a fee, which depend on the requested
 // transaction version
 func newCurrencyLaunchQuarks(transactionVersion uint32) (purchaseQuarks, feeQuarks uint64) {
-	if selectSwapTransactionVersion(transactionVersion) == solana.MessageVersion1 {
+	if transactionVersion == 1 {
 		return defaultNewCurrencyV2PurchaseQuarks, defaultNewCurrencyV2FeeQuarks
 	}
 	return defaultNewCurrencyPurchaseQuarks, defaultNewCurrencyFeeQuarks
@@ -1070,55 +1066,26 @@ func (e *testEnv) clientMintInfo(t *testing.T, mint *common.Account) *clientMint
 
 // clientSwapPrefix is the AdvanceNonce, optional ComputeBudget and optional
 // memo instructions every swap transaction starts with
-func clientSwapPrefix(payer, nonce []byte, computeUnitLimit uint32, computeUnitPrice uint64, memoValue string, config *commonpb.SolanaTransactionConfig) []solana.Instruction {
+func clientSwapPrefix(payer, nonce []byte, memoValue string) []solana.Instruction {
 	ixns := []solana.Instruction{system.AdvanceNonce(nonce, payer)}
-	if config == nil {
-		if computeUnitLimit != 0 {
-			ixns = append(ixns, compute_budget.SetComputeUnitLimit(computeUnitLimit))
-		}
-		if computeUnitPrice != 0 {
-			ixns = append(ixns, compute_budget.SetComputeUnitPrice(computeUnitPrice))
-		}
-	}
 	if len(memoValue) > 0 {
 		ixns = append(ixns, memo.Instruction(memoValue))
 	}
 	return ixns
 }
 
-// requireClientTransactionMatches builds the client's transaction in the
-// version the server parameters select and requires its message to match the
-// server's
+// requireClientTransactionMatches builds the client's v1 transaction from the
+// server parameters and requires its message to match the server's
 func requireClientTransactionMatches(
 	t *testing.T,
 	serverTxn solana.Transaction,
 	payer []byte,
-	protoAlts []*commonpb.SolanaAddressLookupTable,
 	config *commonpb.SolanaTransactionConfig,
 	protoBlockhash *commonpb.Blockhash,
 	ixns []solana.Instruction,
 ) {
-	var clientTxn solana.Transaction
-	if config == nil {
-		clientTxn = solana.NewV0Transaction(payer, fromProtoAlts(protoAlts), ixns)
-	} else {
-		assert.Empty(t, protoAlts)
-
-		// CU limit, loaded accounts data size limit and priority fee are always
-		// encoded, and the heap size only when non-zero
-		v1Config := solana.TransactionConfig{
-			ComputeUnitLimit:            pointer.Uint32(config.ComputeUnitLimit),
-			LoadedAccountsDataSizeLimit: pointer.Uint32(config.LoadedAccountsDataSizeLimit),
-			PriorityFeeLamports:         pointer.Uint64(config.PriorityFeeLamports),
-		}
-		if config.HeapSize != 0 {
-			v1Config.HeapSize = pointer.Uint32(config.HeapSize)
-		}
-
-		var err error
-		clientTxn, err = solana.NewV1Transaction(payer, v1Config, ixns...)
-		require.NoError(t, err)
-	}
+	clientTxn, err := solana.NewV1Transaction(payer, fromProtoTransactionConfig(t, config), ixns...)
+	require.NoError(t, err)
 
 	var blockhash solana.Blockhash
 	copy(blockhash[:], protoBlockhash.Value)
@@ -1340,9 +1307,9 @@ func (e *testEnv) requireReserveExistingCurrencyClientRebuildMatches(
 		}
 	}
 
-	ixns := clientSwapPrefix(payer, params.Nonce.Value, params.ComputeUnitLimit, params.ComputeUnitPrice, params.MemoValue, params.TransactionConfig)
+	ixns := clientSwapPrefix(payer, params.Nonce.Value, params.MemoValue)
 	ixns = append(ixns, swapIxns...)
-	requireClientTransactionMatches(t, serverTxn, payer, params.Alts, params.TransactionConfig, params.Blockhash, ixns)
+	requireClientTransactionMatches(t, serverTxn, payer, params.TransactionConfig, params.Blockhash, ixns)
 }
 
 // clientNewCurrencyAccounts are the new currency's accounts, derived like a
@@ -1406,8 +1373,8 @@ func deriveClientNewCurrencyAccounts(t *testing.T, params *transactionpb.Statefu
 	return accounts
 }
 
-// requireReserveNewCurrencyClientRebuildMatches follows the documented v0 and
-// v1 instruction formats for currency creation, deriving the new currency's
+// requireReserveNewCurrencyClientRebuildMatches follows the documented v1
+// instruction formats for currency creation, deriving the new currency's
 // accounts from the server parameters
 func (e *testEnv) requireReserveNewCurrencyClientRebuildMatches(
 	t *testing.T,
@@ -1436,7 +1403,6 @@ func (e *testEnv) requireReserveNewCurrencyClientRebuildMatches(
 	require.NoError(t, err)
 
 	authority := params.Authority.Value
-	isV1 := params.TransactionConfig != nil
 
 	initIxns := []solana.Instruction{
 		currencycreator.NewInitializeCurrencyInstruction(
@@ -1492,13 +1458,10 @@ func (e *testEnv) requireReserveNewCurrencyClientRebuildMatches(
 	if params.Treasury == nil {
 		require.True(t, common.IsCoreMint(fromMint))
 
-		// v1 buys through the swap authority's temporary core mint ATA, which
-		// nobody can pre-fund to make closing it fail. v0 uses the owner's.
-		temporaryHolder := owner
-		if isV1 {
-			require.NotEqual(t, owner.PublicKey().ToBase58(), req.swapAuthority.PublicKey().ToBase58())
-			temporaryHolder = req.swapAuthority
-		}
+		// The purchase goes through the swap authority's temporary core mint
+		// ATA, which nobody can pre-fund to make closing it fail
+		require.NotEqual(t, owner.PublicKey().ToBase58(), req.swapAuthority.PublicKey().ToBase58())
+		temporaryHolder := req.swapAuthority
 
 		createTemporaryCoreAtaIxn, temporaryCoreAta, err := token.CreateAssociatedTokenAccountIdempotent(authority, temporaryHolder.PublicKey().ToBytes(), coreMint)
 		require.NoError(t, err)
@@ -1543,11 +1506,8 @@ func (e *testEnv) requireReserveNewCurrencyClientRebuildMatches(
 	} else {
 		require.False(t, common.IsCoreMint(fromMint))
 
-		// v1 pays for the treasury's from mint ATA with the currency authority
-		treasuryFromMintAtaPayer := payer
-		if isV1 {
-			treasuryFromMintAtaPayer = authority
-		}
+		// The currency authority pays for the treasury's from mint ATA
+		treasuryFromMintAtaPayer := authority
 
 		treasury := params.Treasury.Value
 		treasuryCoreAta, err := token.GetAssociatedAccount(treasury, coreMint)
@@ -1607,23 +1567,15 @@ func (e *testEnv) requireReserveNewCurrencyClientRebuildMatches(
 			),
 		}
 
-		// v0 transactions rely on the launcher initializing the currency, VM
-		// and owner's VM deposit ATA beforehand
-		if isV1 {
-			swapIxns = append(initIxns, createVmDepositAtaIxn)
-		}
+		swapIxns = append(initIxns, createVmDepositAtaIxn)
 		swapIxns = append(swapIxns, purchaseIxns...)
 	}
 
-	if isV1 {
-		swapIxns = append(swapIxns, clientNewCurrencyPostPurchaseInstructions(t, params, newCurrency)...)
-	} else {
-		assert.Empty(t, params.MemoryAccounts)
-	}
+	swapIxns = append(swapIxns, clientNewCurrencyPostPurchaseInstructions(t, params, newCurrency)...)
 
-	ixns := clientSwapPrefix(payer, params.Nonce.Value, params.ComputeUnitLimit, params.ComputeUnitPrice, params.MemoValue, params.TransactionConfig)
+	ixns := clientSwapPrefix(payer, params.Nonce.Value, params.MemoValue)
 	ixns = append(ixns, swapIxns...)
-	requireClientTransactionMatches(t, serverTxn, payer, params.Alts, params.TransactionConfig, params.Blockhash, ixns)
+	requireClientTransactionMatches(t, serverTxn, payer, params.TransactionConfig, params.Blockhash, ixns)
 }
 
 // clientNewCurrencyPostPurchaseInstructions follows the documented v1
@@ -1744,7 +1696,8 @@ type statelessSwapResult struct {
 // core mint VM deposit account
 func (e *testEnv) statelessSwapRequest(t *testing.T, owner *common.Account, swapAmount uint64) *statelessSwapRequest {
 	return &statelessSwapRequest{
-		owner: owner,
+		owner:              owner,
+		transactionVersion: 1,
 		params: &transactionpb.StatelessSwapRequest_Initiate_CoinbaseStableSwapperClientParameters{
 			FromMint:    usdcMint(t),
 			ToMint:      common.CoreMintAccount.ToProto(),
@@ -1868,7 +1821,7 @@ func (e *testEnv) expectedStatelessSwapTransaction(t *testing.T, req *statelessS
 	var blockhash solana.Blockhash
 	copy(blockhash[:], params.Blockhash.Value)
 
-	txn, expectedParams, err := makeStatelessSwapTransaction(selectSwapTransactionVersion(req.transactionVersion), blockhash, feeRecipient, createDepositAtaIxn, coinbaseSwapIxn)
+	txn, expectedParams, err := makeStatelessSwapTransaction(blockhash, feeRecipient, createDepositAtaIxn, coinbaseSwapIxn)
 	require.NoError(t, err)
 	assert.True(t, proto.Equal(expectedParams, params), "server parameters: expected %v, got %v", expectedParams, params)
 	return txn
@@ -2228,7 +2181,7 @@ func TestStatefulSwap_Reserve_HappyPath(t *testing.T) {
 			},
 		},
 	} {
-		for _, transactionVersion := range []uint32{0, 1} {
+		for _, transactionVersion := range []uint32{1} {
 			name := fmt.Sprintf("%s v%d", tc.flow, transactionVersion)
 			if tc.withFee {
 				name = fmt.Sprintf("%s with fee v%d", tc.flow, transactionVersion)
@@ -2246,14 +2199,9 @@ func TestStatefulSwap_Reserve_HappyPath(t *testing.T) {
 				require.NotNil(t, params)
 				assert.Equal(t, common.GetSubsidizer().PublicKey().ToBytes(), params.Payer.Value)
 				assert.Equal(t, fmt.Sprintf("%s_v%d", tc.flow, transactionVersion), params.MemoValue)
-				assert.Equal(t, selectSwapTransactionVersion(transactionVersion), result.expectedTxn.Message.Version)
-				if transactionVersion == 1 {
-					assert.Empty(t, params.Alts)
-					require.NotNil(t, params.TransactionConfig)
-				} else {
-					assert.NotEmpty(t, params.Alts)
-					assert.Nil(t, params.TransactionConfig)
-				}
+				assert.Equal(t, solana.MessageVersion1, result.expectedTxn.Message.Version)
+				assert.Empty(t, params.Alts)
+				require.NotNil(t, params.TransactionConfig)
 				if tc.withFee {
 					assert.Equal(t, common.CoreMintFeesAccount.PublicKey().ToBytes(), params.FeeDestination.Value)
 				}
@@ -2705,7 +2653,7 @@ func TestStatefulSwap_Reserve_Antispam(t *testing.T) {
 //
 
 func TestStatefulSwap_ReserveNewCurrency_HappyPath(t *testing.T) {
-	for _, transactionVersion := range []uint32{0, 1} {
+	for _, transactionVersion := range []uint32{1} {
 		t.Run(fmt.Sprintf("v%d", transactionVersion), func(t *testing.T) {
 			for _, tc := range []struct {
 				name          string
@@ -2743,7 +2691,7 @@ func TestStatefulSwap_ReserveNewCurrency_HappyPath(t *testing.T) {
 						expectedSigners = append(expectedSigners, req.swapAuthority)
 					}
 					require.Len(t, result.signatures, len(expectedSigners)-1)
-					assert.Equal(t, selectSwapTransactionVersion(transactionVersion), result.expectedTxn.Message.Version)
+					assert.Equal(t, solana.MessageVersion1, result.expectedTxn.Message.Version)
 					f.env.requireNewCurrencyServerParameters(t, result, common.CoreMintAccount, mint, false)
 					requireNewCurrencyServerSigners(t, result, f.env, mint, expectedSigners...)
 
@@ -2775,7 +2723,7 @@ func TestStatefulSwap_ReserveNewCurrency_HappyPath(t *testing.T) {
 				})
 
 				require.Len(t, result.signatures, 1)
-				assert.Equal(t, selectSwapTransactionVersion(transactionVersion), result.expectedTxn.Message.Version)
+				assert.Equal(t, solana.MessageVersion1, result.expectedTxn.Message.Version)
 				f.env.requireNewCurrencyServerParameters(t, result, f.launchpad1, mint, true)
 
 				sourceVmConfig, err := common.GetVmConfigForMint(f.env.ctx, f.env.data, f.launchpad1)
@@ -2792,9 +2740,8 @@ func TestStatefulSwap_ReserveNewCurrency_HappyPath(t *testing.T) {
 }
 
 // requireNewCurrencyServerSigners requires the transaction's signers to be
-// exactly the expected accounts, plus the new currency's authority whenever
-// the transaction initializes the currency. Treasury-funded v0 transactions
-// don't, because the launcher initializes it beforehand.
+// exactly the expected accounts, plus the new currency's authority, which
+// signs to initialize the currency within the transaction
 func requireNewCurrencyServerSigners(t *testing.T, result *statefulSwapResult, e *testEnv, mint *common.Account, expected ...*common.Account) {
 	params := result.serverParameters.GetReserveNewCurrency()
 	require.NotNil(t, params)
@@ -2806,9 +2753,7 @@ func requireNewCurrencyServerSigners(t *testing.T, result *statefulSwapResult, e
 	for _, account := range expected {
 		expectedSigners = append(expectedSigners, account.PublicKey().ToBase58())
 	}
-	if params.Treasury == nil || result.expectedTxn.Message.Version == solana.MessageVersion1 {
-		expectedSigners = append(expectedSigners, metadataRecord.Authority)
-	}
+	expectedSigners = append(expectedSigners, metadataRecord.Authority)
 
 	var actualSigners []string
 	for i := range result.expectedTxn.Message.Header.NumSignatures {
@@ -2840,35 +2785,13 @@ func (e *testEnv) requireNewCurrencyServerParameters(t *testing.T, result *state
 	if treasuryFunded {
 		require.NotNil(t, params.Treasury)
 		assert.Equal(t, e.swapTreasury.PublicKey().ToBytes(), params.Treasury.Value)
-		expectedPurchaseQuarks := uint64(defaultNewCurrencyPurchaseQuarks)
-		if result.expectedTxn.Message.Version == solana.MessageVersion1 {
-			expectedPurchaseQuarks = defaultNewCurrencyV2PurchaseQuarks
-		}
-		assert.Equal(t, expectedPurchaseQuarks, params.TreasuryPurchaseAmount)
+		assert.EqualValues(t, defaultNewCurrencyV2PurchaseQuarks, params.TreasuryPurchaseAmount)
 	} else {
 		assert.Nil(t, params.Treasury)
 		assert.Zero(t, params.TreasuryPurchaseAmount)
 	}
 
-	if result.expectedTxn.Message.Version == solana.MessageVersion1 {
-		e.requireNewCurrencyV2ServerParameters(t, result, mint)
-		return
-	}
-
-	assert.Nil(t, params.TransactionConfig)
-	assert.Empty(t, params.MemoryAccounts)
-	assert.EqualValues(t, 10_000, params.ComputeUnitPrice)
-
-	expectedAlt, err := transaction_util.GetAltForMint(e.ctx, e.data, fromMint)
-	require.NoError(t, err)
-	require.Len(t, params.Alts, 1)
-	assert.True(t, proto.Equal(transaction_util.ToProtoAlt(expectedAlt), params.Alts[0]), "unexpected alt")
-
-	if treasuryFunded {
-		assert.EqualValues(t, 250_000, params.ComputeUnitLimit)
-	} else {
-		assert.EqualValues(t, 300_000, params.ComputeUnitLimit)
-	}
+	e.requireNewCurrencyV2ServerParameters(t, result, mint)
 }
 
 // requireNewCurrencyV2ServerParameters verifies the v1 transaction config and
@@ -2943,20 +2866,10 @@ func TestStatefulSwap_ReserveNewCurrency_Validation(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
 		treasuryFunded bool
-		versions       []uint32 // Both versions when empty
+		versions       []uint32 // v1 when empty
 		setup          func(t *testing.T, f *reserveSwapFixture, req *statefulSwapRequest)
 		verify         func(t *testing.T, result *statefulSwapResult, transactionVersion uint32)
 	}{
-		{
-			name:     "core mint owner isn't the swap authority",
-			versions: []uint32{0},
-			setup: func(t *testing.T, f *reserveSwapFixture, req *statefulSwapRequest) {
-				req.swapAuthority = f.env.newAccount(t)
-			},
-			verify: func(t *testing.T, result *statefulSwapResult, transactionVersion uint32) {
-				result.requireInvalidSwap(t, "owner must be swap authority")
-			},
-		},
 		{
 			// The owner's core mint ATA could be pre-funded so closing it fails
 			name:     "core mint owner is the swap authority",
@@ -3122,7 +3035,7 @@ func TestStatefulSwap_ReserveNewCurrency_Validation(t *testing.T) {
 	} {
 		versions := tc.versions
 		if len(versions) == 0 {
-			versions = []uint32{0, 1}
+			versions = []uint32{1}
 		}
 		for _, transactionVersion := range versions {
 			t.Run(fmt.Sprintf("v%d/%s", transactionVersion, tc.name), func(t *testing.T) {
@@ -3170,7 +3083,7 @@ func newStablecoinSwapFixture(t *testing.T, overrides ...func(*testOverrides)) (
 }
 
 func TestStatefulSwap_Stablecoin_HappyPath(t *testing.T) {
-	for _, transactionVersion := range []uint32{0, 1} {
+	for _, transactionVersion := range []uint32{1} {
 		t.Run(fmt.Sprintf("txn v%d", transactionVersion), func(t *testing.T) {
 			env, owner := newStablecoinSwapFixture(t, withAntispamChecks())
 
@@ -3500,8 +3413,9 @@ func TestStatefulSwap_Reserve_DependencyFailures(t *testing.T) {
 			name:     "new currency swap save",
 			inCommit: true,
 			setup: func(t *testing.T, f *reserveSwapFixture) *statefulSwapRequest {
-				req := f.env.reserveSwapRequest(t, f.owner, common.CoreMintAccount, f.env.newCurrencyAwaitingPurchase(t, f.owner), defaultNewCurrencyPurchaseQuarks, defaultNewCurrencyFeeQuarks)
-				req.swapAuthority = f.owner
+				purchaseQuarks, feeQuarks := newCurrencyLaunchQuarks(1)
+				req := f.env.reserveSwapRequest(t, f.owner, common.CoreMintAccount, f.env.newCurrencyAwaitingPurchase(t, f.owner), purchaseQuarks, feeQuarks)
+				req.swapAuthority = newCurrencySwapAuthority(t, f.env, f.owner, common.CoreMintAccount, 1)
 				f.env.data.injectErr("SaveSwap", errInjected)
 				return req
 			},
@@ -3531,8 +3445,9 @@ func TestStatefulSwap_Reserve_DependencyFailures(t *testing.T) {
 		// The last write in the swap DB commit. Rolling back the swap and nonce
 		// is left to the DB transaction.
 		f := newReserveSwapFixture(t)
-		req := f.env.reserveSwapRequest(t, f.owner, common.CoreMintAccount, f.env.newCurrencyAwaitingPurchase(t, f.owner), defaultNewCurrencyPurchaseQuarks, defaultNewCurrencyFeeQuarks)
-		req.swapAuthority = f.owner
+		purchaseQuarks, feeQuarks := newCurrencyLaunchQuarks(1)
+		req := f.env.reserveSwapRequest(t, f.owner, common.CoreMintAccount, f.env.newCurrencyAwaitingPurchase(t, f.owner), purchaseQuarks, feeQuarks)
+		req.swapAuthority = newCurrencySwapAuthority(t, f.env, f.owner, common.CoreMintAccount, 1)
 		f.env.data.injectErr("SaveCurrencyMetadata", errInjected)
 
 		f.env.statefulSwap(t, req).requireStatusCode(t, codes.Internal)
@@ -4013,56 +3928,34 @@ func TestMakeStatelessSwapTransaction(t *testing.T) {
 		1_000_000,
 	)
 
-	t.Run("txn v0", func(t *testing.T) {
-		txn, serverParameters, err := makeStatelessSwapTransaction(solana.MessageVersion0, blockhash, poolFeeRecipient, createDepositAtaIxn, coinbaseSwapIxn)
-		require.NoError(t, err)
+	txn, serverParameters, err := makeStatelessSwapTransaction(blockhash, poolFeeRecipient, createDepositAtaIxn, coinbaseSwapIxn)
+	require.NoError(t, err)
 
-		assert.Equal(t, solana.MessageVersion0, txn.Message.Version)
-		assertCommonStatelessSwapServerParameters(t, serverParameters, blockhash, poolFeeRecipient)
-		assert.Equal(t, "coinbase_stable_swapper_v0", serverParameters.MemoValue)
-		assert.Equal(t, transaction_util.ToProtoAlts([]solana.AddressLookupTable{transaction_util.GetAltForCoreMint()}), serverParameters.Alts)
-		assert.EqualValues(t, statelessSwapComputeUnitLimit, serverParameters.ComputeUnitLimit)
-		assert.EqualValues(t, statelessSwapComputeUnitPrice, serverParameters.ComputeUnitPrice)
-		assert.Nil(t, serverParameters.TransactionConfig)
+	assert.Equal(t, solana.MessageVersion1, txn.Message.Version)
+	assert.Empty(t, txn.Message.AddressTableLookups)
+	assertCommonStatelessSwapServerParameters(t, serverParameters, blockhash, poolFeeRecipient)
+	assert.Equal(t, "coinbase_stable_swapper_v1", serverParameters.MemoValue)
+	assert.Empty(t, serverParameters.Alts)
+	assert.Zero(t, serverParameters.ComputeUnitLimit)
+	assert.Zero(t, serverParameters.ComputeUnitPrice)
 
-		requireClientRebuildMatches(t, txn, serverParameters, createDepositAtaIxn, coinbaseSwapIxn)
-	})
+	require.NotNil(t, serverParameters.TransactionConfig)
+	assert.EqualValues(t, statelessSwapComputeUnitLimit, serverParameters.TransactionConfig.ComputeUnitLimit)
+	assert.EqualValues(t, transaction_util.CoinbaseSwapLoadedAccountsDataSizeLimit, serverParameters.TransactionConfig.LoadedAccountsDataSizeLimit)
+	assert.EqualValues(t, 1_000, serverParameters.TransactionConfig.PriorityFeeLamports)
+	assert.Zero(t, serverParameters.TransactionConfig.HeapSize)
 
-	t.Run("txn v1", func(t *testing.T) {
-		txn, serverParameters, err := makeStatelessSwapTransaction(solana.MessageVersion1, blockhash, poolFeeRecipient, createDepositAtaIxn, coinbaseSwapIxn)
-		require.NoError(t, err)
+	// ComputeBudget instructions are omitted in v1
+	for _, account := range txn.Message.Accounts {
+		assert.NotEqual(t, compute_budget.ProgramKey, account)
+	}
+	assert.Len(t, txn.Message.Instructions, 3)
 
-		assert.Equal(t, solana.MessageVersion1, txn.Message.Version)
-		assert.Empty(t, txn.Message.AddressTableLookups)
-		assertCommonStatelessSwapServerParameters(t, serverParameters, blockhash, poolFeeRecipient)
-		assert.Equal(t, "coinbase_stable_swapper_v1", serverParameters.MemoValue)
-		assert.Empty(t, serverParameters.Alts)
-		assert.Zero(t, serverParameters.ComputeUnitLimit)
-		assert.Zero(t, serverParameters.ComputeUnitPrice)
+	marshalled, err := txn.Marshal()
+	require.NoError(t, err)
+	assert.LessOrEqual(t, len(marshalled), solana.MaxV1TransactionSize)
 
-		require.NotNil(t, serverParameters.TransactionConfig)
-		assert.EqualValues(t, statelessSwapComputeUnitLimit, serverParameters.TransactionConfig.ComputeUnitLimit)
-		assert.EqualValues(t, transaction_util.CoinbaseSwapLoadedAccountsDataSizeLimit, serverParameters.TransactionConfig.LoadedAccountsDataSizeLimit)
-		assert.EqualValues(t, 1_000, serverParameters.TransactionConfig.PriorityFeeLamports)
-		assert.Zero(t, serverParameters.TransactionConfig.HeapSize)
-
-		// ComputeBudget instructions are omitted in v1
-		for _, account := range txn.Message.Accounts {
-			assert.NotEqual(t, compute_budget.ProgramKey, account)
-		}
-		assert.Len(t, txn.Message.Instructions, 3)
-
-		marshalled, err := txn.Marshal()
-		require.NoError(t, err)
-		assert.LessOrEqual(t, len(marshalled), solana.MaxV1TransactionSize)
-
-		requireClientRebuildMatches(t, txn, serverParameters, createDepositAtaIxn, coinbaseSwapIxn)
-	})
-
-	t.Run("unsupported version", func(t *testing.T) {
-		_, _, err := makeStatelessSwapTransaction(solana.MessageVersionLegacy, blockhash, poolFeeRecipient, createDepositAtaIxn, createDepositAtaIxn)
-		assert.Error(t, err)
-	})
+	requireClientRebuildMatches(t, txn, serverParameters, createDepositAtaIxn, coinbaseSwapIxn)
 }
 
 func assertCommonStatelessSwapServerParameters(t *testing.T, serverParameters *transactionpb.StatelessSwapResponse_ServerParameters_CoinbaseStableSwapperServerParameter, blockhash solana.Blockhash, poolFeeRecipient *common.Account) {
@@ -4081,38 +3974,13 @@ func requireClientRebuildMatches(
 	createDepositAtaIxn, coinbaseSwapIxn solana.Instruction,
 ) {
 	var ixns []solana.Instruction
-	if serverParameters.TransactionConfig == nil {
-		if serverParameters.ComputeUnitLimit != 0 {
-			ixns = append(ixns, compute_budget.SetComputeUnitLimit(serverParameters.ComputeUnitLimit))
-		}
-		if serverParameters.ComputeUnitPrice != 0 {
-			ixns = append(ixns, compute_budget.SetComputeUnitPrice(serverParameters.ComputeUnitPrice))
-		}
-	}
 	if len(serverParameters.MemoValue) > 0 {
 		ixns = append(ixns, memo.Instruction(serverParameters.MemoValue))
 	}
 	ixns = append(ixns, createDepositAtaIxn, coinbaseSwapIxn)
 
-	var clientTxn solana.Transaction
-	if serverParameters.TransactionConfig == nil {
-		clientTxn = solana.NewV0Transaction(serverParameters.Payer.Value, fromProtoAlts(serverParameters.Alts), ixns)
-	} else {
-		// CU limit, loaded accounts data size limit and priority fee are always
-		// encoded, and the heap size only when non-zero
-		config := solana.TransactionConfig{
-			ComputeUnitLimit:            pointer.Uint32(serverParameters.TransactionConfig.ComputeUnitLimit),
-			LoadedAccountsDataSizeLimit: pointer.Uint32(serverParameters.TransactionConfig.LoadedAccountsDataSizeLimit),
-			PriorityFeeLamports:         pointer.Uint64(serverParameters.TransactionConfig.PriorityFeeLamports),
-		}
-		if serverParameters.TransactionConfig.HeapSize != 0 {
-			config.HeapSize = pointer.Uint32(serverParameters.TransactionConfig.HeapSize)
-		}
-
-		var err error
-		clientTxn, err = solana.NewV1Transaction(serverParameters.Payer.Value, config, ixns...)
-		require.NoError(t, err)
-	}
+	clientTxn, err := solana.NewV1Transaction(serverParameters.Payer.Value, fromProtoTransactionConfig(t, serverParameters.TransactionConfig), ixns...)
+	require.NoError(t, err)
 
 	var blockhash solana.Blockhash
 	copy(blockhash[:], serverParameters.Blockhash.Value)
@@ -4125,15 +3993,21 @@ func requireClientRebuildMatches(
 	require.Equal(t, expected, actual)
 }
 
-func fromProtoAlts(protos []*commonpb.SolanaAddressLookupTable) []solana.AddressLookupTable {
-	alts := make([]solana.AddressLookupTable, len(protos))
-	for i, proto := range protos {
-		alts[i] = solana.AddressLookupTable{PublicKey: proto.Address.Value}
-		for _, entry := range proto.Entries {
-			alts[i].Addresses = append(alts[i].Addresses, ed25519.PublicKey(entry.Value))
-		}
+// fromProtoTransactionConfig builds the v1 transaction config the way clients
+// do. CU limit, loaded accounts data size limit and priority fee are always
+// encoded, and the heap size only when non-zero.
+func fromProtoTransactionConfig(t *testing.T, proto *commonpb.SolanaTransactionConfig) solana.TransactionConfig {
+	require.NotNil(t, proto)
+
+	config := solana.TransactionConfig{
+		ComputeUnitLimit:            pointer.Uint32(proto.ComputeUnitLimit),
+		LoadedAccountsDataSizeLimit: pointer.Uint32(proto.LoadedAccountsDataSizeLimit),
+		PriorityFeeLamports:         pointer.Uint64(proto.PriorityFeeLamports),
 	}
-	return alts
+	if proto.HeapSize != 0 {
+		config.HeapSize = pointer.Uint32(proto.HeapSize)
+	}
+	return config
 }
 
 //
@@ -4267,8 +4141,9 @@ func TestStatelessSwap_ClientReceiveTimeout(t *testing.T) {
 	require.NoError(t, err)
 
 	initiate := &transactionpb.StatelessSwapRequest_Initiate{
-		Kind:  &transactionpb.StatelessSwapRequest_Initiate_Stablecoin{Stablecoin: req.params},
-		Owner: owner.ToProto(),
+		Kind:               &transactionpb.StatelessSwapRequest_Initiate_Stablecoin{Stablecoin: req.params},
+		Owner:              owner.ToProto(),
+		TransactionVersion: req.transactionVersion,
 	}
 	initiate.Signature = env.signProto(t, owner, initiate)
 	require.NoError(t, stream.Send(&transactionpb.StatelessSwapRequest{
@@ -4285,7 +4160,7 @@ func TestStatelessSwap_ClientReceiveTimeout(t *testing.T) {
 }
 
 func TestStatelessSwap_HappyPath(t *testing.T) {
-	for _, transactionVersion := range []uint32{0, 1} {
+	for _, transactionVersion := range []uint32{1} {
 		t.Run(fmt.Sprintf("txn v%d", transactionVersion), func(t *testing.T) {
 			env, owner := newStatelessSwapFixture(t, withAntispamChecks())
 
@@ -4299,7 +4174,7 @@ func TestStatelessSwap_HappyPath(t *testing.T) {
 			assert.Equal(t, transactionpb.StatelessSwapResponse_Success_SUBMITTED, result.resp.GetSuccess().Code)
 			env.requireSubmitted(t, before, req, result)
 
-			assert.Equal(t, selectSwapTransactionVersion(transactionVersion), result.expectedTxn.Message.Version)
+			assert.Equal(t, solana.MessageVersion1, result.expectedTxn.Message.Version)
 			assert.Equal(t, []string{
 				expectedAntispamSwapCall(swap.KindStablecoin, transactionpb.FundingSource_FUNDING_SOURCE_UNKNOWN, req.params.FromMint, req.params.ToMint, req.params.SwapAmount, 0, false),
 			}, env.antispamIntegration.getCalls())
@@ -4702,6 +4577,61 @@ func TestStatelessSwap_TransactionVersionV1Accepted(t *testing.T) {
 	require.Equal(t, "source mint must be usdc", resp.GetError().ErrorDetails[0].GetReasonString().Reason)
 }
 
+func TestStatefulSwap_V0TransactionDenied(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		newRequest func(t *testing.T, f *reserveSwapFixture) *statefulSwapRequest
+	}{
+		{
+			name: "reserve existing currency",
+			newRequest: func(t *testing.T, f *reserveSwapFixture) *statefulSwapRequest {
+				return f.buyRequest(t)
+			},
+		},
+		{
+			name: "reserve new currency",
+			newRequest: func(t *testing.T, f *reserveSwapFixture) *statefulSwapRequest {
+				purchaseQuarks, feeQuarks := newCurrencyLaunchQuarks(0)
+				req := f.env.reserveSwapRequest(t, f.owner, common.CoreMintAccount, f.env.newCurrencyAwaitingPurchase(t, f.owner), purchaseQuarks, feeQuarks)
+				req.swapAuthority = f.owner
+				return req
+			},
+		},
+		{
+			name: "stablecoin",
+			newRequest: func(t *testing.T, f *reserveSwapFixture) *statefulSwapRequest {
+				f.env.setupCoinbasePool(t, common.ToCoreMintQuarks(1_000_000))
+				return f.env.stablecoinSwapRequest(t, f.owner, common.ToCoreMintQuarks(10))
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newReserveSwapFixture(t, withAntispamChecks())
+			req := tc.newRequest(t, f)
+			req.transactionVersion = 0
+
+			before := f.snapshot(t)
+			result := f.env.statefulSwap(t, req)
+			result.requireDenied(t, "v0 swap transactions are no longer supported")
+			f.env.requireNoSwapChanges(t, before, result)
+			assert.Empty(t, f.env.antispamIntegration.getCalls())
+		})
+	}
+}
+
+func TestStatelessSwap_V0TransactionDenied(t *testing.T) {
+	env, owner := newStatelessSwapFixture(t, withAntispamChecks())
+
+	req := env.statelessSwapRequest(t, owner, 25*1_000_000)
+	req.transactionVersion = 0
+
+	before := env.swapSnapshot(t, []*common.Account{owner})
+	result := env.statelessSwap(t, req)
+	result.requireDenied(t, "v0 swap transactions are no longer supported")
+	env.requireNothingSubmitted(t, before)
+	assert.Empty(t, env.antispamIntegration.getCalls())
+}
+
 // First 315 bytes of the mainnet Coinbase Stable Swapper liquidity pool, which
 // is 2107 bytes with the remainder zeroed. Copied from the
 // coinbasestableswapper package tests.
@@ -4711,7 +4641,7 @@ const mainnetCoinbaseLiquidityPoolPrefix = "QiYRQLxQRIEFHqE9vluQFKO1wbEwnd22aRe9
 	"cTzSusODf5c6RhACAAAAxvp6877brTo9ZfNqq8l0MbG75MLS9uDkfKYCA0UvXWE908SAij1Ps5+uycukm1pjSlLt4RVI9SSqIPLN" +
 	"Ru+AcQAAAAAAAAAAAAD/"
 
-func TestCoinbaseStableSwapperSwapHandler_TransactionVersions(t *testing.T) {
+func TestCoinbaseStableSwapperSwapHandler(t *testing.T) {
 	env := setupTestEnv(t)
 
 	prefix, err := base64.StdEncoding.DecodeString(mainnetCoinbaseLiquidityPoolPrefix)
@@ -4738,78 +4668,62 @@ func TestCoinbaseStableSwapperSwapHandler_TransactionVersions(t *testing.T) {
 
 	const swapAmount, feeAmount = 5_000_000, 500_000
 
-	for _, transactionVersion := range []solana.MessageVersion{solana.MessageVersion0, solana.MessageVersion1} {
-		t.Run("txn "+transactionVersion.String(), func(t *testing.T) {
-			h := NewCoinbaseStableSwapperSwapHandler(
-				env.data,
-				owner,
-				swapAuthority,
-				destinationOwner,
-				fromMint,
-				toMint,
-				swapAmount,
-				feeAmount,
-				selectedNonce,
-				transactionVersion,
-			)
+	h := NewCoinbaseStableSwapperSwapHandler(
+		env.data,
+		owner,
+		swapAuthority,
+		destinationOwner,
+		fromMint,
+		toMint,
+		swapAmount,
+		feeAmount,
+		selectedNonce,
+	)
 
-			txn, err := makeStatefulSwapTransaction(env.ctx, h)
-			require.NoError(t, err)
-			txn.SetBlockhash(selectedNonce.Blockhash)
+	txn, err := makeStatefulSwapTransaction(env.ctx, h)
+	require.NoError(t, err)
+	txn.SetBlockhash(selectedNonce.Blockhash)
 
-			serverParameters := h.GetServerParameters().GetStablecoin()
-			require.NotNil(t, serverParameters)
+	serverParameters := h.GetServerParameters().GetStablecoin()
+	require.NotNil(t, serverParameters)
 
-			assert.Equal(t, transactionVersion, txn.Message.Version)
-			assert.Equal(t, common.GetSubsidizer().PublicKey().ToBytes(), serverParameters.Payer.Value)
-			assert.Equal(t, selectedNonce.Account.PublicKey().ToBytes(), serverParameters.Nonce.Value)
-			assert.Equal(t, blockhash[:], serverParameters.Blockhash.Value)
-			assert.Equal(t, common.CoreMintFeesAccount.PublicKey().ToBytes(), serverParameters.FeeDestination.Value)
+	assert.Equal(t, solana.MessageVersion1, txn.Message.Version)
+	assert.Equal(t, common.GetSubsidizer().PublicKey().ToBytes(), serverParameters.Payer.Value)
+	assert.Equal(t, selectedNonce.Account.PublicKey().ToBytes(), serverParameters.Nonce.Value)
+	assert.Equal(t, blockhash[:], serverParameters.Blockhash.Value)
+	assert.Equal(t, common.CoreMintFeesAccount.PublicKey().ToBytes(), serverParameters.FeeDestination.Value)
+	assert.Equal(t, "coinbase_stable_swapper_v1", serverParameters.MemoValue)
+	assert.Empty(t, serverParameters.Alts)
+	assert.Zero(t, serverParameters.ComputeUnitLimit)
+	assert.Zero(t, serverParameters.ComputeUnitPrice)
 
-			switch transactionVersion {
-			case solana.MessageVersion0:
-				assert.Equal(t, "coinbase_stable_swapper_v0", serverParameters.MemoValue)
-				assert.Equal(t, transaction_util.ToProtoAlts([]solana.AddressLookupTable{transaction_util.GetAltForCoreMint()}), serverParameters.Alts)
-				assert.EqualValues(t, 125_000, serverParameters.ComputeUnitLimit)
-				assert.EqualValues(t, 10_000, serverParameters.ComputeUnitPrice)
-				assert.Nil(t, serverParameters.TransactionConfig)
-				assert.Nil(t, h.GetTransactionConfig())
-			case solana.MessageVersion1:
-				assert.Equal(t, "coinbase_stable_swapper_v1", serverParameters.MemoValue)
-				assert.Empty(t, serverParameters.Alts)
-				assert.Zero(t, serverParameters.ComputeUnitLimit)
-				assert.Zero(t, serverParameters.ComputeUnitPrice)
+	require.NotNil(t, serverParameters.TransactionConfig)
+	assert.EqualValues(t, 125_000, serverParameters.TransactionConfig.ComputeUnitLimit)
+	assert.EqualValues(t, transaction_util.CoinbaseSwapLoadedAccountsDataSizeLimit, serverParameters.TransactionConfig.LoadedAccountsDataSizeLimit)
+	assert.EqualValues(t, 1_250, serverParameters.TransactionConfig.PriorityFeeLamports)
+	assert.Zero(t, serverParameters.TransactionConfig.HeapSize)
 
-				require.NotNil(t, serverParameters.TransactionConfig)
-				assert.EqualValues(t, 125_000, serverParameters.TransactionConfig.ComputeUnitLimit)
-				assert.EqualValues(t, transaction_util.CoinbaseSwapLoadedAccountsDataSizeLimit, serverParameters.TransactionConfig.LoadedAccountsDataSizeLimit)
-				assert.EqualValues(t, 1_250, serverParameters.TransactionConfig.PriorityFeeLamports)
-				assert.Zero(t, serverParameters.TransactionConfig.HeapSize)
-
-				assert.Empty(t, txn.Message.AddressTableLookups)
-				for _, account := range txn.Message.Accounts {
-					assert.NotEqual(t, compute_budget.ProgramKey, account)
-				}
-				assert.Len(t, txn.Message.Instructions, 7)
-
-				marshalled, err := txn.Marshal()
-				require.NoError(t, err)
-				assert.LessOrEqual(t, len(marshalled), solana.MaxV1TransactionSize)
-			}
-
-			// The owner and swap authority are the client signers
-			var clientSigners int
-			for i := range int(txn.Message.Header.NumSignatures) {
-				account := txn.Message.Accounts[i]
-				if bytes.Equal(account, owner.PublicKey().ToBytes()) || bytes.Equal(account, swapAuthority.PublicKey().ToBytes()) {
-					clientSigners++
-				}
-			}
-			assert.Equal(t, 2, clientSigners)
-
-			requireCoinbaseStatefulClientRebuildMatches(t, env, txn, serverParameters, owner, swapAuthority, destinationOwner, fromMint, toMint, swapAmount, feeAmount)
-		})
+	assert.Empty(t, txn.Message.AddressTableLookups)
+	for _, account := range txn.Message.Accounts {
+		assert.NotEqual(t, compute_budget.ProgramKey, account)
 	}
+	assert.Len(t, txn.Message.Instructions, 7)
+
+	marshalled, err := txn.Marshal()
+	require.NoError(t, err)
+	assert.LessOrEqual(t, len(marshalled), solana.MaxV1TransactionSize)
+
+	// The owner and swap authority are the client signers
+	var clientSigners int
+	for i := range int(txn.Message.Header.NumSignatures) {
+		account := txn.Message.Accounts[i]
+		if bytes.Equal(account, owner.PublicKey().ToBytes()) || bytes.Equal(account, swapAuthority.PublicKey().ToBytes()) {
+			clientSigners++
+		}
+	}
+	assert.Equal(t, 2, clientSigners)
+
+	requireCoinbaseStatefulClientRebuildMatches(t, env, txn, serverParameters, owner, swapAuthority, destinationOwner, fromMint, toMint, swapAmount, feeAmount)
 }
 
 // requireCoinbaseStatefulClientRebuildMatches builds the transaction from the
@@ -4852,14 +4766,6 @@ func requireCoinbaseStatefulClientRebuildMatches(
 	)
 
 	ixns := []solana.Instruction{system.AdvanceNonce(params.Nonce.Value, payer)}
-	if params.TransactionConfig == nil {
-		if params.ComputeUnitLimit != 0 {
-			ixns = append(ixns, compute_budget.SetComputeUnitLimit(params.ComputeUnitLimit))
-		}
-		if params.ComputeUnitPrice != 0 {
-			ixns = append(ixns, compute_budget.SetComputeUnitPrice(params.ComputeUnitPrice))
-		}
-	}
 	if len(params.MemoValue) > 0 {
 		ixns = append(ixns, memo.Instruction(params.MemoValue))
 	}
@@ -4887,24 +4793,8 @@ func requireCoinbaseStatefulClientRebuildMatches(
 		token.CloseAccount(swapAuthorityAta, payer, swapAuthority.PublicKey().ToBytes()),
 	)
 
-	var clientTxn solana.Transaction
-	if params.TransactionConfig == nil {
-		clientTxn = solana.NewV0Transaction(payer, fromProtoAlts(params.Alts), ixns)
-	} else {
-		// CU limit, loaded accounts data size limit and priority fee are always
-		// encoded, and the heap size only when non-zero
-		config := solana.TransactionConfig{
-			ComputeUnitLimit:            pointer.Uint32(params.TransactionConfig.ComputeUnitLimit),
-			LoadedAccountsDataSizeLimit: pointer.Uint32(params.TransactionConfig.LoadedAccountsDataSizeLimit),
-			PriorityFeeLamports:         pointer.Uint64(params.TransactionConfig.PriorityFeeLamports),
-		}
-		if params.TransactionConfig.HeapSize != 0 {
-			config.HeapSize = pointer.Uint32(params.TransactionConfig.HeapSize)
-		}
-
-		clientTxn, err = solana.NewV1Transaction(payer, config, ixns...)
-		require.NoError(t, err)
-	}
+	clientTxn, err := solana.NewV1Transaction(payer, fromProtoTransactionConfig(t, params.TransactionConfig), ixns...)
+	require.NoError(t, err)
 
 	var blockhash solana.Blockhash
 	copy(blockhash[:], params.Blockhash.Value)
@@ -4980,42 +4870,32 @@ func (e *testEnv) initiateReserveSwap(
 	return resp
 }
 
-func TestStatefulSwap_ReserveExistingCurrency_TransactionVersions(t *testing.T) {
+func TestStatefulSwap_ReserveExistingCurrency_V1ServerParameters(t *testing.T) {
 	env := setupTestEnv(t, withSwapsEnabled())
 
 	mint := env.newLaunchpadMint(t)
 	owner := env.newFundedUser(t, common.ToCoreMintQuarks(100), mint)
 	env.reserveTimelockMemory(t, owner, mint)
 
-	for _, transactionVersion := range []uint32{0, 1} {
-		t.Run(fmt.Sprintf("v%d", transactionVersion), func(t *testing.T) {
-			resp := env.initiateReserveSwap(t, owner, env.newAccount(t), &transactionpb.StatefulSwapRequest_Initiate_ReserveSwapClientParameters{
-				Id:            &commonpb.SwapId{Value: testutil.NewRandomAccount(t).PublicKey().ToBytes()},
-				FromMint:      common.CoreMintAccount.ToProto(),
-				ToMint:        mint.ToProto(),
-				SwapAmount:    common.CoreMintQuarksPerUnit,
-				FundingSource: transactionpb.FundingSource_FUNDING_SOURCE_SUBMIT_INTENT,
-				FundingId:     testutil.NewRandomAccount(t).PublicKey().ToBase58(),
-			}, transactionVersion)
-			require.Nil(t, resp.GetError())
+	resp := env.initiateReserveSwap(t, owner, env.newAccount(t), &transactionpb.StatefulSwapRequest_Initiate_ReserveSwapClientParameters{
+		Id:            &commonpb.SwapId{Value: testutil.NewRandomAccount(t).PublicKey().ToBytes()},
+		FromMint:      common.CoreMintAccount.ToProto(),
+		ToMint:        mint.ToProto(),
+		SwapAmount:    common.CoreMintQuarksPerUnit,
+		FundingSource: transactionpb.FundingSource_FUNDING_SOURCE_SUBMIT_INTENT,
+		FundingId:     testutil.NewRandomAccount(t).PublicKey().ToBase58(),
+	}, 1)
+	require.Nil(t, resp.GetError())
 
-			serverParameters := resp.GetServerParameters().GetReserveExistingCurrency()
-			require.NotNil(t, serverParameters)
-			if transactionVersion == 1 {
-				require.NotNil(t, serverParameters.TransactionConfig)
-				assert.NotZero(t, serverParameters.TransactionConfig.ComputeUnitLimit)
-				assert.Empty(t, serverParameters.Alts)
-				assert.Equal(t, "buy_v1", serverParameters.MemoValue)
-			} else {
-				assert.Nil(t, serverParameters.TransactionConfig)
-				assert.NotEmpty(t, serverParameters.Alts)
-				assert.Equal(t, "buy_v0", serverParameters.MemoValue)
-			}
-		})
-	}
+	serverParameters := resp.GetServerParameters().GetReserveExistingCurrency()
+	require.NotNil(t, serverParameters)
+	require.NotNil(t, serverParameters.TransactionConfig)
+	assert.NotZero(t, serverParameters.TransactionConfig.ComputeUnitLimit)
+	assert.Empty(t, serverParameters.Alts)
+	assert.Equal(t, "buy_v1", serverParameters.MemoValue)
 }
 
-func TestReserveSwapHandlers_TransactionVersions(t *testing.T) {
+func TestReserveSwapHandlers(t *testing.T) {
 	env := setupTestEnv(t)
 
 	launchpadMint1 := env.newLaunchpadMint(t)
@@ -5024,11 +4904,6 @@ func TestReserveSwapHandlers_TransactionVersions(t *testing.T) {
 	for _, mint := range []*common.Account{common.CoreMintAccount, launchpadMint1, launchpadMint2} {
 		env.reserveTimelockMemory(t, swapper, mint)
 	}
-
-	launchpadAlt1, err := transaction_util.GetAltForMint(env.ctx, env.data, launchpadMint1)
-	require.NoError(t, err)
-	launchpadAlt2, err := transaction_util.GetAltForMint(env.ctx, env.data, launchpadMint2)
-	require.NoError(t, err)
 
 	var blockhash solana.Blockhash
 	copy(blockhash[:], testutil.NewRandomAccount(t).PublicKey().ToBytes())
@@ -5041,38 +4916,33 @@ func TestReserveSwapHandlers_TransactionVersions(t *testing.T) {
 
 	for _, tc := range []struct {
 		flow           string
-		newHandler     func(temporaryHolder *common.Account, transactionVersion solana.MessageVersion) SwapHandler
-		expectedV0Alts []solana.AddressLookupTable
+		newHandler     func(temporaryHolder *common.Account) SwapHandler
 		feeDestination *common.Account
 	}{
 		{
 			flow: "buy",
-			newHandler: func(temporaryHolder *common.Account, transactionVersion solana.MessageVersion) SwapHandler {
-				return NewReserveBuySwapHandler(env.data, swapper, temporaryHolder, launchpadMint1, swapAmount, 0, selectedNonce, transactionVersion)
+			newHandler: func(temporaryHolder *common.Account) SwapHandler {
+				return NewReserveBuySwapHandler(env.data, swapper, temporaryHolder, launchpadMint1, swapAmount, 0, selectedNonce)
 			},
-			expectedV0Alts: []solana.AddressLookupTable{launchpadAlt1},
 		},
 		{
 			flow: "buy",
-			newHandler: func(temporaryHolder *common.Account, transactionVersion solana.MessageVersion) SwapHandler {
-				return NewReserveBuySwapHandler(env.data, swapper, temporaryHolder, launchpadMint1, swapAmount, 10_000, selectedNonce, transactionVersion)
+			newHandler: func(temporaryHolder *common.Account) SwapHandler {
+				return NewReserveBuySwapHandler(env.data, swapper, temporaryHolder, launchpadMint1, swapAmount, 10_000, selectedNonce)
 			},
-			expectedV0Alts: []solana.AddressLookupTable{launchpadAlt1, transaction_util.GetAltForCoreMint()},
 			feeDestination: common.CoreMintFeesAccount,
 		},
 		{
 			flow: "sell",
-			newHandler: func(temporaryHolder *common.Account, transactionVersion solana.MessageVersion) SwapHandler {
-				return NewReserveSellSwapHandler(env.data, swapper, temporaryHolder, launchpadMint1, swapAmount, selectedNonce, transactionVersion)
+			newHandler: func(temporaryHolder *common.Account) SwapHandler {
+				return NewReserveSellSwapHandler(env.data, swapper, temporaryHolder, launchpadMint1, swapAmount, selectedNonce)
 			},
-			expectedV0Alts: []solana.AddressLookupTable{launchpadAlt1},
 		},
 		{
 			flow: "buy_sell",
-			newHandler: func(temporaryHolder *common.Account, transactionVersion solana.MessageVersion) SwapHandler {
-				return NewReserveBuySellSwapHandler(env.data, swapper, temporaryHolder, launchpadMint1, launchpadMint2, swapAmount, selectedNonce, transactionVersion)
+			newHandler: func(temporaryHolder *common.Account) SwapHandler {
+				return NewReserveBuySellSwapHandler(env.data, swapper, temporaryHolder, launchpadMint1, launchpadMint2, swapAmount, selectedNonce)
 			},
-			expectedV0Alts: []solana.AddressLookupTable{launchpadAlt1, launchpadAlt2},
 		},
 	} {
 		name := tc.flow
@@ -5080,97 +4950,51 @@ func TestReserveSwapHandlers_TransactionVersions(t *testing.T) {
 			name += " with fee"
 		}
 		t.Run(name, func(t *testing.T) {
-			temporaryHolder := testutil.NewRandomAccount(t)
-
-			//
-			// v0 is the existing format clients already build
-			//
-
-			v0Handler := tc.newHandler(temporaryHolder, solana.MessageVersion0)
-			v0Ixns, err := v0Handler.MakeInstructions(env.ctx)
+			h := tc.newHandler(testutil.NewRandomAccount(t))
+			ixns, err := h.MakeInstructions(env.ctx)
 			require.NoError(t, err)
-			v0Txn, err := makeStatefulSwapTransaction(env.ctx, v0Handler)
+			txn, err := makeStatefulSwapTransaction(env.ctx, h)
 			require.NoError(t, err)
-			assert.Equal(t, solana.MessageVersion0, v0Txn.Message.Version)
-			assert.Nil(t, v0Handler.GetTransactionConfig())
+			txn.SetBlockhash(selectedNonce.Blockhash)
+			assert.Equal(t, solana.MessageVersion1, txn.Message.Version)
 
-			v0Parameters := v0Handler.GetServerParameters().GetReserveExistingCurrency()
-			require.NotNil(t, v0Parameters)
-			assert.Equal(t, tc.flow+"_v0", v0Parameters.MemoValue)
-			assert.Equal(t, transaction_util.ToProtoAlts(tc.expectedV0Alts), v0Parameters.Alts)
-			assert.NotZero(t, v0Parameters.ComputeUnitLimit)
-			assert.EqualValues(t, 10_000, v0Parameters.ComputeUnitPrice)
-			assert.Nil(t, v0Parameters.TransactionConfig)
-
-			//
-			// v1
-			//
-
-			v1Handler := tc.newHandler(temporaryHolder, solana.MessageVersion1)
-			v1Ixns, err := v1Handler.MakeInstructions(env.ctx)
-			require.NoError(t, err)
-			v1Txn, err := makeStatefulSwapTransaction(env.ctx, v1Handler)
-			require.NoError(t, err)
-			v1Txn.SetBlockhash(selectedNonce.Blockhash)
-			assert.Equal(t, solana.MessageVersion1, v1Txn.Message.Version)
-
-			alts, err := v1Handler.GetAlts(env.ctx)
-			require.NoError(t, err)
-			assert.Nil(t, alts)
-
-			v1Parameters := v1Handler.GetServerParameters().GetReserveExistingCurrency()
-			require.NotNil(t, v1Parameters)
-			assert.Equal(t, common.GetSubsidizer().PublicKey().ToBytes(), v1Parameters.Payer.Value)
-			assert.Equal(t, selectedNonce.Account.PublicKey().ToBytes(), v1Parameters.Nonce.Value)
-			assert.Equal(t, blockhash[:], v1Parameters.Blockhash.Value)
-			assert.Equal(t, tc.flow+"_v1", v1Parameters.MemoValue)
-			assert.Equal(t, v0Parameters.MemoryAccount, v1Parameters.MemoryAccount)
-			assert.Equal(t, v0Parameters.MemoryIndex, v1Parameters.MemoryIndex)
-			assert.Equal(t, v0Parameters.FeeDestination, v1Parameters.FeeDestination)
+			params := h.GetServerParameters().GetReserveExistingCurrency()
+			require.NotNil(t, params)
+			assert.Equal(t, common.GetSubsidizer().PublicKey().ToBytes(), params.Payer.Value)
+			assert.Equal(t, selectedNonce.Account.PublicKey().ToBytes(), params.Nonce.Value)
+			assert.Equal(t, blockhash[:], params.Blockhash.Value)
+			assert.Equal(t, tc.flow+"_v1", params.MemoValue)
 			if tc.feeDestination != nil {
-				assert.Equal(t, tc.feeDestination.PublicKey().ToBytes(), v1Parameters.FeeDestination.Value)
+				assert.Equal(t, tc.feeDestination.PublicKey().ToBytes(), params.FeeDestination.Value)
+			} else {
+				assert.Nil(t, params.FeeDestination)
 			}
-			assert.Empty(t, v1Parameters.Alts)
-			assert.Zero(t, v1Parameters.ComputeUnitLimit)
-			assert.Zero(t, v1Parameters.ComputeUnitPrice)
+			assert.Empty(t, params.Alts)
+			assert.Zero(t, params.ComputeUnitLimit)
+			assert.Zero(t, params.ComputeUnitPrice)
 
-			// The v1 config carries the same compute budget the v0 transaction
-			// sets with ComputeBudget instructions
-			require.NotNil(t, v1Parameters.TransactionConfig)
-			assert.Equal(t, v0Parameters.ComputeUnitLimit, v1Parameters.TransactionConfig.ComputeUnitLimit)
-			assert.EqualValues(t, transaction_util.ReserveSwapLoadedAccountsDataSizeLimit, v1Parameters.TransactionConfig.LoadedAccountsDataSizeLimit)
-			assert.Equal(t, transaction_util.PriorityFeeLamports(v0Parameters.ComputeUnitLimit, 10_000), v1Parameters.TransactionConfig.PriorityFeeLamports)
-			assert.Zero(t, v1Parameters.TransactionConfig.HeapSize)
+			require.NotNil(t, params.TransactionConfig)
+			assert.NotZero(t, params.TransactionConfig.ComputeUnitLimit)
+			assert.EqualValues(t, transaction_util.ReserveSwapLoadedAccountsDataSizeLimit, params.TransactionConfig.LoadedAccountsDataSizeLimit)
+			assert.Equal(t, transaction_util.PriorityFeeLamports(params.TransactionConfig.ComputeUnitLimit, 10_000), params.TransactionConfig.PriorityFeeLamports)
+			assert.Zero(t, params.TransactionConfig.HeapSize)
 
-			// Per the proto, the v1 instructions are the v0 instructions without
-			// ComputeBudget, with the v1 memo
-			var expectedV1Ixns []solana.Instruction
-			for _, ixn := range v0Ixns {
-				switch {
-				case bytes.Equal(ixn.Program, compute_budget.ProgramKey):
-					continue
-				case bytes.Equal(ixn.Program, memo.ProgramKey):
-					expectedV1Ixns = append(expectedV1Ixns, memo.Instruction(tc.flow+"_v1"))
-				default:
-					expectedV1Ixns = append(expectedV1Ixns, ixn)
-				}
+			// The compute budget is in the transaction config, so there are no
+			// ComputeBudget instructions, and the memo follows the nonce advance
+			require.True(t, len(ixns) > 2)
+			assert.Equal(t, memo.Instruction(tc.flow+"_v1"), ixns[1])
+			for _, ixn := range ixns {
+				assert.NotEqual(t, compute_budget.ProgramKey, ixn.Program)
 			}
-			assert.Equal(t, expectedV1Ixns, v1Ixns)
-			assert.Len(t, v1Ixns, len(v0Ixns)-2)
 
-			assert.Empty(t, v1Txn.Message.AddressTableLookups)
-			for _, account := range v1Txn.Message.Accounts {
+			assert.Empty(t, txn.Message.AddressTableLookups)
+			for _, account := range txn.Message.Accounts {
 				assert.NotEqual(t, compute_budget.ProgramKey, account)
 			}
-			assert.LessOrEqual(t, len(v1Txn.Message.Accounts), 64)
-			marshalled, err := v1Txn.Marshal()
+			assert.LessOrEqual(t, len(txn.Message.Accounts), 64)
+			marshalled, err := txn.Marshal()
 			require.NoError(t, err)
 			assert.LessOrEqual(t, len(marshalled), solana.MaxV1TransactionSize)
 		})
 	}
-}
-
-func TestSelectSwapTransactionVersion(t *testing.T) {
-	assert.Equal(t, solana.MessageVersion0, selectSwapTransactionVersion(0))
-	assert.Equal(t, solana.MessageVersion1, selectSwapTransactionVersion(1))
 }
