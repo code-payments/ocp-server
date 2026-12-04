@@ -3,6 +3,7 @@ package transaction
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -162,8 +163,7 @@ func testLocalNoncePoolReload(nt *localNoncePoolTest) {
 
 	observed := map[string]*Nonce{}
 	for i := 0; i < 10*nt.pool.opts.desiredPoolSize; i++ {
-		n, err := nt.pool.GetNonce(ctx)
-		require.NoError(nt.t, err)
+		n := nt.getNonceWaitingForReload(ctx, len(observed))
 		require.NotNil(nt.t, n)
 		require.NotContains(nt.t, observed, n.record.Address)
 		require.Equal(nt.t, n.Account.PublicKey().ToBase58(), n.record.Address)
@@ -175,11 +175,28 @@ func testLocalNoncePoolReload(nt *localNoncePoolTest) {
 		require.Equal(nt.t, actual.State, nonce.StateClaimed)
 		require.Equal(nt.t, *actual.ClaimNodeID, nt.pool.opts.nodeID)
 		require.True(nt.t, actual.ClaimExpiresAt.After(time.Now()))
+	}
+}
 
-		// Allow nonce pool to reload
-		if i%nt.pool.opts.desiredPoolSize == 0 {
-			time.Sleep(10 * time.Millisecond)
+// reloadDeadline bounds how long a test waits for the pool's background refill.
+// It's well above the test pool's refreshPoolInterval, so even a dropped refresh
+// signal is covered by the timer.
+const reloadDeadline = 10 * time.Second
+
+// getNonceWaitingForReload gets a nonce from the pool, retrying while the pool
+// is empty until reloadDeadline. Each GetNonce call re-signals the refill.
+func (nt *localNoncePoolTest) getNonceWaitingForReload(ctx context.Context, taken int) *Nonce {
+	deadline := time.Now().Add(reloadDeadline)
+	for {
+		n, err := nt.pool.GetNonce(ctx)
+		if !errors.Is(err, ErrNoAvailableNonces) {
+			require.NoError(nt.t, err)
+			return n
 		}
+		if time.Now().After(deadline) {
+			require.FailNowf(nt.t, "nonce pool did not reload", "nonce pool did not reload within %s after %d nonces were taken", reloadDeadline, taken)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 
