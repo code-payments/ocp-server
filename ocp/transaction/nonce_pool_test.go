@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -40,6 +41,108 @@ func TestLocalNoncePool(t *testing.T) {
 			},
 		)
 	}
+}
+
+// TestLocalNoncePool_CloseWaitsForInFlightRefresh closes a pool while a
+// refresh's claim is in flight, and checks that Close waits for it and then
+// releases what it claimed along with the rest of the free list.
+func TestLocalNoncePool_CloseWaitsForInFlightRefresh(t *testing.T) {
+	ctx := context.Background()
+
+	data := &heldRefreshData{
+		Provider: ocp_data.NewTestDataProvider(),
+		entered:  make(chan struct{}),
+		returned: make(chan struct{}),
+	}
+	testutil.SetupRandomSubsidizer(t, data)
+
+	const poolSize = 10
+
+	// Half the pool is loaded by NewLocalNoncePool's synchronous initial load.
+	var addresses []string
+	for range poolSize / 2 {
+		addresses = append(addresses, saveAvailableNonce(t, data))
+	}
+
+	pool, err := NewLocalNoncePool(
+		zaptest.NewLogger(t),
+		data,
+		noop_metrics.NewProvider(),
+		nonce.EnvironmentSolana,
+		nonce.EnvironmentInstanceSolanaMainnet,
+		nonce.PurposeClientIntent,
+		WithNoncePoolSize(poolSize),
+		WithNoncePoolRefreshPoolInterval(time.Second),
+	)
+	require.NoError(t, err)
+
+	// The other half is claimed by the refresh that Close interrupts.
+	for range poolSize / 2 {
+		addresses = append(addresses, saveAvailableNonce(t, data))
+	}
+
+	// The pool is below its desired size, so its refresh loop calls load. The
+	// claim is held until Close cancels the pool's worker context.
+	<-data.entered
+
+	require.NoError(t, pool.Close())
+
+	select {
+	case <-data.returned:
+	default:
+		require.FailNow(t, "Close returned before the in-flight refresh finished")
+	}
+
+	for _, address := range addresses {
+		actual, err := data.GetNonce(ctx, address)
+		require.NoError(t, err)
+		require.Equal(t, nonce.StateAvailable, actual.State, address)
+		require.Nil(t, actual.ClaimNodeID, address)
+		require.Nil(t, actual.ClaimExpiresAt, address)
+	}
+
+	// Closing again is a no-op.
+	require.NoError(t, pool.Close())
+}
+
+// heldRefreshData passes the pool's first nonce claim (the initial load in
+// NewLocalNoncePool) straight through. It holds the second, made by the pool's
+// refresh loop, until the pool's worker context is cancelled, then completes
+// the claim regardless, as a store call already in flight would.
+type heldRefreshData struct {
+	ocp_data.Provider
+
+	claims   atomic.Int32
+	entered  chan struct{}
+	returned chan struct{}
+}
+
+func (d *heldRefreshData) BatchClaimAvailableNoncesByPurpose(ctx context.Context, env nonce.Environment, instance string, purpose nonce.Purpose, limit int, nodeID string, minExpireAt, maxExpireAt time.Time) ([]*nonce.Record, error) {
+	if d.claims.Add(1) != 2 {
+		return d.Provider.BatchClaimAvailableNoncesByPurpose(ctx, env, instance, purpose, limit, nodeID, minExpireAt, maxExpireAt)
+	}
+
+	close(d.entered)
+	defer close(d.returned)
+
+	<-ctx.Done()
+	return d.Provider.BatchClaimAvailableNoncesByPurpose(context.WithoutCancel(ctx), env, instance, purpose, limit, nodeID, minExpireAt, maxExpireAt)
+}
+
+func saveAvailableNonce(t *testing.T, data ocp_data.Provider) string {
+	var bh solana.Blockhash
+	rand.Read(bh[:])
+	address := testutil.NewRandomAccount(t).PublicKey().ToBase58()
+	require.NoError(t, data.SaveNonce(context.Background(), &nonce.Record{
+		Address:             address,
+		Blockhash:           base58.Encode(bh[:]),
+		Authority:           common.GetSubsidizer().PublicKey().ToBase58(),
+		Environment:         nonce.EnvironmentSolana,
+		EnvironmentInstance: nonce.EnvironmentInstanceSolanaMainnet,
+		Purpose:             nonce.PurposeClientIntent,
+		State:               nonce.StateAvailable,
+	}))
+	return address
 }
 
 func testLocalNoncePoolHappyPath(nt *localNoncePoolTest) {

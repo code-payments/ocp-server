@@ -102,12 +102,9 @@ func TestFulfillmentWorker_StatePending_RemainInPending(t *testing.T) {
 }
 
 func TestFulfillmentWorker_StatePending_OnDemandTransactionCreation_HappyPath(t *testing.T) {
-	env := setupWorkerEnv(t)
+	env, nonceRecord := setupWorkerEnvWithAvailableNonce(t)
 
 	env.fulfillmentHandler.supportsOnDemandTxnCreation = true
-
-	nonceRecord := env.generateAvailableNonce(t)
-	time.Sleep(time.Second) // todo: Better way of waiting for nonce to be claimed
 
 	fulfillmentRecord := env.createAnyFulfillmentInState(t, fulfillment.StatePending)
 	fulfillmentRecord.Signature = nil
@@ -226,9 +223,27 @@ type workerTestEnv struct {
 }
 
 func setupWorkerEnv(t *testing.T) *workerTestEnv {
+	env, _ := newWorkerEnv(t, false)
+	return env
+}
+
+// setupWorkerEnvWithAvailableNonce saves an available on demand transaction
+// nonce before the nonce pool is created, so the pool's initial load claims it.
+func setupWorkerEnvWithAvailableNonce(t *testing.T) (*workerTestEnv, *nonce.Record) {
+	return newWorkerEnv(t, true)
+}
+
+func newWorkerEnv(t *testing.T, withAvailableNonce bool) (*workerTestEnv, *nonce.Record) {
 	log := zaptest.NewLogger(t)
 
+	ctx := context.Background()
 	db := ocp_data.NewTestDataProvider()
+	subsidizer := testutil.SetupRandomSubsidizer(t, db)
+
+	var nonceRecord *nonce.Record
+	if withAvailableNonce {
+		nonceRecord = generateAvailableNonce(t, ctx, db, subsidizer)
+	}
 
 	scheduler := &mockScheduler{}
 	noncePool, err := transaction_util.NewLocalNoncePool(
@@ -241,6 +256,9 @@ func setupWorkerEnv(t *testing.T) *workerTestEnv {
 		transaction_util.WithNoncePoolRefreshPoolInterval(time.Second),
 	)
 	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, noncePool.Close())
+	})
 	fulfillmentHandler := &mockFulfillmentHandler{}
 	actionHandler := &mockActionHandler{}
 	intentHandler := &mockIntentHandler{}
@@ -260,15 +278,15 @@ func setupWorkerEnv(t *testing.T) *workerTestEnv {
 	}
 
 	return &workerTestEnv{
-		ctx:                context.Background(),
+		ctx:                ctx,
 		data:               db,
 		scheduler:          scheduler,
 		fulfillmentHandler: fulfillmentHandler,
 		actionHandler:      actionHandler,
 		intentHandler:      intentHandler,
 		worker:             worker,
-		subsidizer:         testutil.SetupRandomSubsidizer(t, db),
-	}
+		subsidizer:         subsidizer,
+	}, nonceRecord
 }
 
 func (e *workerTestEnv) createAnyFulfillmentInState(t *testing.T, state fulfillment.State) *fulfillment.Record {
@@ -382,7 +400,7 @@ func (e *workerTestEnv) assertFulfillmentCreatedOnDemand(t *testing.T, id uint64
 	e.assertNonceState(t, nonceAddress, nonce.StateReserved, expectedSignature, blockhash)
 }
 
-func (e *workerTestEnv) generateAvailableNonce(t *testing.T) *nonce.Record {
+func generateAvailableNonce(t *testing.T, ctx context.Context, data ocp_data.Provider, subsidizer *common.Account) *nonce.Record {
 	nonceAccount := testutil.NewRandomAccount(t)
 
 	var bh solana.Blockhash
@@ -396,14 +414,14 @@ func (e *workerTestEnv) generateAvailableNonce(t *testing.T) *nonce.Record {
 	}
 	nonceRecord := &nonce.Record{
 		Address:             nonceAccount.PublicKey().ToBase58(),
-		Authority:           e.subsidizer.PublicKey().ToBase58(),
+		Authority:           subsidizer.PublicKey().ToBase58(),
 		Blockhash:           base58.Encode(bh[:]),
 		Environment:         nonce.EnvironmentSolana,
 		EnvironmentInstance: nonce.EnvironmentInstanceSolanaMainnet,
 		Purpose:             nonce.PurposeOnDemandTransaction,
 		State:               nonce.StateAvailable,
 	}
-	require.NoError(t, e.data.SaveKey(e.ctx, nonceKey))
-	require.NoError(t, e.data.SaveNonce(e.ctx, nonceRecord))
+	require.NoError(t, data.SaveKey(ctx, nonceKey))
+	require.NoError(t, data.SaveNonce(ctx, nonceRecord))
 	return nonceRecord
 }
