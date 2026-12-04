@@ -272,6 +272,7 @@ type LocalNoncePool struct {
 
 	workerCtx       context.Context
 	cancelWorkerCtx context.CancelFunc
+	workers         sync.WaitGroup
 
 	mu       sync.RWMutex
 	freeList []*Nonce
@@ -326,9 +327,9 @@ func NewLocalNoncePool(
 		return nil, err
 	}
 
-	go np.refreshPool()
-	go np.refreshNonces()
-	go np.metricsPoller()
+	np.workers.Go(np.refreshPool)
+	np.workers.Go(np.refreshNonces)
+	np.workers.Go(np.metricsPoller)
 
 	return np, nil
 }
@@ -386,18 +387,29 @@ func (np *LocalNoncePool) Validate(
 	return nil
 }
 
+// Close stops the pool's background workers, waits for them to exit, and then
+// releases every nonce in the free list back to the database. Waiting first
+// ensures nonces claimed by a refresh that was in flight are released too.
+//
+// Calling Close again after the first call returns nil without doing anything.
 func (np *LocalNoncePool) Close() error {
 	log := np.log.With(zap.String("method", "Close"))
 
 	np.mu.Lock()
-	defer np.mu.Unlock()
-
 	if np.isClosed {
+		np.mu.Unlock()
 		return nil
 	}
-
 	np.isClosed = true
 	np.cancelWorkerCtx()
+	np.mu.Unlock()
+
+	// The workers take np.mu, so wait for them without holding it. Anything
+	// they have in flight uses workerCtx, which was just cancelled.
+	np.workers.Wait()
+
+	np.mu.Lock()
+	defer np.mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(context.Background(), np.opts.shutdownGracePeriod)
 	defer cancel()
