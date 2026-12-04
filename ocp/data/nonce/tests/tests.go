@@ -3,7 +3,6 @@ package tests
 import (
 	"context"
 	"fmt"
-	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -568,12 +567,27 @@ func testBatchClaimAvailableByPurposeExpirationRandomness(t *testing.T, s nonce.
 		require.NoError(t, err)
 		require.Len(t, nonces, 1000)
 
-		// To verify that we have a rough random distribution of expirations,
-		// we bucket the expiration space, and compute the standard deviation.
+		// To verify that expirations are uniformly distributed between min and
+		// max, we bucket the expiration space into 20 equal bins and run a
+		// chi-square goodness-of-fit test against the uniform distribution.
 		//
-		// We then compare against the expected value with a tolerance.
-		// Specifically, we know there should be 50 nonces per bucket in
-		// an ideal world, and we allow for a 15% deviation on this.
+		// The statistic is Σ(O−E)²/E over the bins, where O is a bin's count
+		// and E is the expected count of 50 (1,000 nonces / 20 bins). For a
+		// uniform store it follows a chi-square distribution with 19 degrees
+		// of freedom: one per bin, less one because the counts must sum to
+		// 1,000.
+		//
+		// The limit is the critical value of that distribution at a
+		// false-failure rate of one in a million, so a uniform store passes
+		// practically always, while a skewed one (for example, every
+		// expiration in the first half of the range, giving a statistic of
+		// about 1,000) fails.
+		//
+		// This replaces a limit of 7.5 (15% of E) on the standard deviation of
+		// the bin counts. That was equivalent to a statistic of at most
+		// 20·7.5²/50 = 22.5, which a uniform store exceeds 26% of the time.
+		const chiSquareCriticalValue = 63.68
+
 		bins := make([]int64, 20)
 		expected := float64(len(nonces)) / float64(len(bins))
 		for _, n := range nonces {
@@ -586,14 +600,13 @@ func testBatchClaimAvailableByPurposeExpirationRandomness(t *testing.T, s nonce.
 			bins[bin]++
 		}
 
-		sum := 0.0
+		chiSquare := 0.0
 		for _, count := range bins {
 			diff := float64(count) - expected
-			sum += diff * diff
+			chiSquare += diff * diff / expected
 		}
 
-		stdDev := math.Sqrt(sum / float64(len(bins)))
-		assert.LessOrEqual(t, stdDev, 0.15*expected, "expected: %v, bins %v:", expected, bins)
+		assert.LessOrEqual(t, chiSquare, chiSquareCriticalValue, "chi-square statistic %v exceeds limit %v; expected %v per bin, bins %v", chiSquare, chiSquareCriticalValue, expected, bins)
 	})
 }
 
