@@ -11,6 +11,7 @@ import (
 	"github.com/code-payments/ocp-server/database/query"
 	"github.com/code-payments/ocp-server/ocp/data/currency"
 	"github.com/code-payments/ocp-server/ocp/data/currency/holder"
+	"github.com/code-payments/ocp-server/ocp/data/currency/internal/rollup"
 )
 
 type store struct {
@@ -132,28 +133,25 @@ func (s *store) GetHolderCountsInRange(ctx context.Context, mint string, interva
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	var all []*currency.HolderCountRecord
+	var samples []*currency.HolderCountRecord
 	for _, item := range s.historical {
-		if item.Mint == mint && item.Time.Unix() >= actualStart.Unix() && item.Time.Unix() <= actualEnd.Unix() {
-			all = append(all, item.Clone())
+		if item.Mint == mint {
+			samples = append(samples, item)
 		}
 	}
 
-	// TODO: handle the interval
+	var all []*currency.HolderCountRecord
+	for _, item := range rollup.Points(samples, holderTime, interval, actualStart, actualEnd, ordering) {
+		all = append(all, item.Clone())
+	}
 
 	if len(all) == 0 {
 		return nil, currency.ErrNotFound
 	}
-
-	sort.Sort(holderCountByTime(all)) // DESC
-	if ordering == query.Ascending {
-		for i, j := 0, len(all)-1; i < j; i, j = i+1, j-1 {
-			all[i], all[j] = all[j], all[i]
-		}
-	}
-
 	return all, nil
 }
+
+func holderTime(record *currency.HolderCountRecord) time.Time { return record.Time }
 
 func (s *store) PutLiveHolderCount(ctx context.Context, record *currency.HolderCountRecord) error {
 	if err := record.Validate(); err != nil {

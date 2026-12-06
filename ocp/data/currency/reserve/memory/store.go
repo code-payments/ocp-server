@@ -10,6 +10,7 @@ import (
 
 	"github.com/code-payments/ocp-server/database/query"
 	"github.com/code-payments/ocp-server/ocp/data/currency"
+	"github.com/code-payments/ocp-server/ocp/data/currency/internal/rollup"
 	"github.com/code-payments/ocp-server/ocp/data/currency/reserve"
 )
 
@@ -132,28 +133,25 @@ func (s *store) GetReservesInRange(ctx context.Context, mint string, interval qu
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	var all []*currency.ReserveRecord
+	var samples []*currency.ReserveRecord
 	for _, item := range s.historical {
-		if item.Mint == mint && item.Time.Unix() >= actualStart.Unix() && item.Time.Unix() <= actualEnd.Unix() {
-			all = append(all, item.Clone())
+		if item.Mint == mint {
+			samples = append(samples, item)
 		}
 	}
 
-	// TODO: handle the interval
+	var all []*currency.ReserveRecord
+	for _, item := range rollup.Points(samples, reserveTime, interval, actualStart, actualEnd, ordering) {
+		all = append(all, item.Clone())
+	}
 
 	if len(all) == 0 {
 		return nil, currency.ErrNotFound
 	}
-
-	sort.Sort(reserveByTime(all)) // DESC
-	if ordering == query.Ascending {
-		for i, j := 0, len(all)-1; i < j; i, j = i+1, j-1 {
-			all[i], all[j] = all[j], all[i]
-		}
-	}
-
 	return all, nil
 }
+
+func reserveTime(record *currency.ReserveRecord) time.Time { return record.Time }
 
 func (s *store) PutLiveReserve(ctx context.Context, record *currency.ReserveRecord) error {
 	if err := record.Validate(); err != nil {
