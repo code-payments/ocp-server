@@ -12,6 +12,7 @@ import (
 	"github.com/code-payments/ocp-server/database/query"
 	"github.com/code-payments/ocp-server/ocp/data/currency"
 	"github.com/code-payments/ocp-server/ocp/data/currency/exchange"
+	"github.com/code-payments/ocp-server/ocp/data/currency/internal/rollup"
 )
 
 type store struct {
@@ -124,29 +125,53 @@ func (s *store) GetExchangeRatesInRange(ctx context.Context, symbol string, inte
 		return nil, currency.ErrInvalidRange
 	}
 
+	actualStart, actualEnd := start, end
+	if start.Unix() > end.Unix() {
+		actualStart, actualEnd = end, start
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	sort.Sort(rateByTime(s.records))
-
-	var all []*currency.ExchangeRateRecord
+	// A bucket's close is its latest MultiRateRecord, across every symbol, so
+	// regroup the per-symbol rows into the instants they were written at.
+	byTime := make(map[int64]*instant)
 	for _, item := range s.records {
-		if item.Symbol == symbol && item.Time.Unix() >= start.Unix() && item.Time.Unix() <= end.Unix() {
-			all = append(all, item)
+		key := item.Time.UnixNano()
+		in, ok := byTime[key]
+		if !ok {
+			in = &instant{time: item.Time}
+			byTime[key] = in
+		}
+		if item.Symbol == symbol {
+			in.rate = item
 		}
 	}
+	instants := make([]*instant, 0, len(byTime))
+	for _, in := range byTime {
+		instants = append(instants, in)
+	}
 
-	// TODO: handle the interval
+	// A point whose instant lacks the symbol is skipped, not filled from an
+	// earlier instant that has it.
+	var all []*currency.ExchangeRateRecord
+	for _, in := range rollup.Points(instants, instantTime, interval, actualStart, actualEnd, ordering) {
+		if in.rate != nil {
+			all = append(all, in.rate)
+		}
+	}
 
 	if len(all) == 0 {
 		return nil, currency.ErrNotFound
 	}
-
-	if ordering == query.Ascending {
-		for i, j := 0, len(all)-1; i < j; i, j = i+1, j-1 {
-			all[i], all[j] = all[j], all[i]
-		}
-	}
-
 	return all, nil
 }
+
+// instant is one MultiRateRecord write, with the requested symbol's rate if
+// that write had one.
+type instant struct {
+	time time.Time
+	rate *currency.ExchangeRateRecord
+}
+
+func instantTime(in *instant) time.Time { return in.time }
