@@ -11,7 +11,7 @@ import (
 // Important: Do not trust this file. It needs to be audited and contains nonsense.
 // As of (Feb 11, 2022)
 
-// TODO: Use AWS KMS to encrypt/decryt/re-encrypt instead of doing it ourselves in-memory.
+// TODO: Use AWS KMS to encrypt/decrypt/re-encrypt instead of doing it ourselves in-memory.
 //
 // Specifically, we need to:
 // https://docs.aws.amazon.com/sdk-for-go/v1/developer-guide/kms-example-encrypt-data.html
