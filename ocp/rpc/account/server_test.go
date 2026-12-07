@@ -310,8 +310,25 @@ func TestGetTokenAccountInfos_UserAccounts_HappyPath(t *testing.T) {
 		}
 	}
 
-	primaryAccountInfoRecordsByMint, err := env.data.GetLatestAccountInfoByOwnerAddressAndType(env.ctx, ownerAccount.PublicKey().ToBase58(), commonpb.AccountType_PRIMARY)
-	require.NoError(t, err)
+	// The server marks primary accounts for deposit sync in a goroutine on purpose, so it
+	// doesn't delay the response. Wait, bounded, for that write to land before asserting on it.
+	var primaryAccountInfoRecordsByMint map[string]*account.Record
+	require.Eventually(t, func() bool {
+		records, err := env.data.GetLatestAccountInfoByOwnerAddressAndType(env.ctx, ownerAccount.PublicKey().ToBase58(), commonpb.AccountType_PRIMARY)
+		if err != nil {
+			return false
+		}
+		core, ok := records[common.CoreMintAccount.PublicKey().ToBase58()]
+		if !ok || !core.RequiresDepositSync {
+			return false
+		}
+		jeffy, ok := records[jeffyVmConfig.Mint.PublicKey().ToBase58()]
+		if !ok || !jeffy.RequiresDepositSync {
+			return false
+		}
+		primaryAccountInfoRecordsByMint = records
+		return true
+	}, 5*time.Second, 5*time.Millisecond)
 	assert.True(t, primaryAccountInfoRecordsByMint[common.CoreMintAccount.PublicKey().ToBase58()].RequiresDepositSync)
 	assert.True(t, primaryAccountInfoRecordsByMint[jeffyVmConfig.Mint.PublicKey().ToBase58()].RequiresDepositSync)
 }
