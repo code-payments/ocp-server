@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/golang/protobuf/proto"
+	"github.com/pkg/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest"
@@ -17,6 +18,7 @@ import (
 	commonpb "github.com/code-payments/ocp-protobuf-api/generated/go/common/v1"
 
 	"github.com/code-payments/ocp-server/currency"
+	"github.com/code-payments/ocp-server/database/query"
 	balance_util "github.com/code-payments/ocp-server/ocp/balance"
 	"github.com/code-payments/ocp-server/ocp/common"
 	currency_util "github.com/code-payments/ocp-server/ocp/currency"
@@ -32,11 +34,86 @@ import (
 	"github.com/code-payments/ocp-server/ocp/data/intent"
 	"github.com/code-payments/ocp-server/ocp/data/timelock"
 	"github.com/code-payments/ocp-server/pointer"
+	"github.com/code-payments/ocp-server/solana"
 	"github.com/code-payments/ocp-server/solana/currencycreator"
 	timelock_token_v1 "github.com/code-payments/ocp-server/solana/timelock/v1"
+	"github.com/code-payments/ocp-server/solana/token"
 	"github.com/code-payments/ocp-server/testutil"
 	"github.com/code-payments/ocp-server/usdc"
 )
+
+// offlineDataProvider keeps the all-memory database of the test provider, but
+// never lets a blockchain call reach a Solana endpoint. Accounts are all
+// unfunded, as they are on testnet for random keys.
+type offlineDataProvider struct {
+	ocp_data.Provider
+	t *testing.T
+}
+
+func newOfflineDataProvider(t *testing.T) ocp_data.Provider {
+	return &offlineDataProvider{Provider: ocp_data.NewTestDataProvider(), t: t}
+}
+
+func (p *offlineDataProvider) unexpected(method string) error {
+	p.t.Errorf("unexpected blockchain call in offline test: %s", method)
+	return errors.Errorf("unexpected blockchain call: %s", method)
+}
+
+func (p *offlineDataProvider) GetBlockchainDataProvider() ocp_data.BlockchainData {
+	return p
+}
+
+func (p *offlineDataProvider) GetBlockchainBalance(ctx context.Context, account string) (uint64, uint64, error) {
+	return 0, 0, solana.ErrNoBalance
+}
+
+func (p *offlineDataProvider) SubmitBlockchainTransaction(ctx context.Context, tx *solana.Transaction) (solana.Signature, error) {
+	return solana.Signature{}, p.unexpected("SubmitBlockchainTransaction")
+}
+
+func (p *offlineDataProvider) GetBlockchainAccountInfo(ctx context.Context, account string) (*solana.AccountInfo, uint64, error) {
+	return nil, 0, p.unexpected("GetBlockchainAccountInfo")
+}
+
+func (p *offlineDataProvider) GetBlockchainAccountDataAfterBlock(ctx context.Context, account string, slot uint64) ([]byte, uint64, error) {
+	return nil, 0, p.unexpected("GetBlockchainAccountDataAfterBlock")
+}
+
+func (p *offlineDataProvider) GetBlockchainBlock(ctx context.Context, slot uint64) (*solana.Block, error) {
+	return nil, p.unexpected("GetBlockchainBlock")
+}
+
+func (p *offlineDataProvider) GetBlockchainHistory(ctx context.Context, account string, opts ...query.Option) ([]*solana.TransactionSignature, error) {
+	return nil, p.unexpected("GetBlockchainHistory")
+}
+
+func (p *offlineDataProvider) GetBlockchainMinimumBalanceForRentExemption(ctx context.Context, size uint64) (uint64, error) {
+	return 0, p.unexpected("GetBlockchainMinimumBalanceForRentExemption")
+}
+
+func (p *offlineDataProvider) GetBlockchainLatestBlockhash(ctx context.Context) (solana.Blockhash, error) {
+	return solana.Blockhash{}, p.unexpected("GetBlockchainLatestBlockhash")
+}
+
+func (p *offlineDataProvider) GetBlockchainSlot(ctx context.Context) (uint64, error) {
+	return 0, p.unexpected("GetBlockchainSlot")
+}
+
+func (p *offlineDataProvider) GetBlockchainTokenAccountInfo(ctx context.Context, account, mint string) (*token.Account, error) {
+	return nil, p.unexpected("GetBlockchainTokenAccountInfo")
+}
+
+func (p *offlineDataProvider) GetBlockchainTransaction(ctx context.Context, sig string) (*solana.TransactionWithMeta, error) {
+	return nil, p.unexpected("GetBlockchainTransaction")
+}
+
+func (p *offlineDataProvider) GetBlockchainTransactionTokenBalances(ctx context.Context, sig string) (*solana.TransactionTokenBalances, error) {
+	return nil, p.unexpected("GetBlockchainTransactionTokenBalances")
+}
+
+func (p *offlineDataProvider) GetBlockchainFilteredProgramAccounts(ctx context.Context, program string, offset uint, filterValue []byte) ([]solana.ProgramAccount, uint64, error) {
+	return nil, 0, p.unexpected("GetBlockchainFilteredProgramAccounts")
+}
 
 type testEnv struct {
 	ctx          context.Context
@@ -56,7 +133,7 @@ func setup(t *testing.T) (env testEnv, cleanup func()) {
 
 	env.ctx = context.Background()
 	env.client = accountpb.NewAccountClient(conn)
-	env.data = ocp_data.NewTestDataProvider()
+	env.data = newOfflineDataProvider(t)
 	env.reserveStore = reserve_memory.New()
 	env.holderStore = holder_memory.New()
 	env.subsidizer = testutil.SetupRandomSubsidizer(t, env.data)
