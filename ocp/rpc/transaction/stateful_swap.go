@@ -79,6 +79,10 @@ func (s *transactionServer) StatefulSwap(streamer transactionpb.Transaction_Stat
 
 	log = log.With(zap.Uint32("transaction_version", initiateReq.TransactionVersion))
 
+	if err := validateSwapTransactionVersion(initiateReq.TransactionVersion); err != nil {
+		return handleStatefulSwapError(streamer, err)
+	}
+
 	// todo: Refactor needed for duplication of code, but this isolates fundamentally different swap flows
 	switch initiateReq.GetKind().(type) {
 	case *transactionpb.StatefulSwapRequest_Initiate_Reserve:
@@ -307,9 +311,6 @@ func (s *transactionServer) handleReserveStatefulSwap(
 		}
 	}
 
-	transactionVersion := selectSwapTransactionVersion(initiateReq.TransactionVersion)
-	log = log.With(zap.String("selected_transaction_version", transactionVersion.String()))
-
 	if isSell {
 		sourceCurrencyMetadataRecord, err := s.data.GetCurrencyMetadata(ctx, fromMint.PublicKey().ToBase58())
 		if err == currency.ErrNotFound {
@@ -393,12 +394,12 @@ func (s *transactionServer) handleReserveStatefulSwap(
 			return handleStatefulSwapError(streamer, err)
 		}
 	} else {
-		// A v1 launch funded with the core mint buys through a temporary core
-		// mint ATA. A distinct, per-swap swap authority holds it, because the
+		// A launch funded with the core mint buys through a temporary core mint
+		// ATA. A distinct, per-swap swap authority holds it, because the
 		// owner's ATA is predictable and anyone could pre-fund it so that
 		// closing it fails. Other launches only need the owner to sign.
 		isOwnerSwapAuthority := owner.PublicKey().ToBase58() == swapAuthority.PublicKey().ToBase58()
-		if common.IsCoreMint(fromMint) && transactionVersion == solana.MessageVersion1 {
+		if common.IsCoreMint(fromMint) {
 			if isOwnerSwapAuthority {
 				return handleStatefulSwapError(streamer, NewSwapValidationError("owner cannot be swap authority"))
 			}
@@ -410,7 +411,7 @@ func (s *transactionServer) handleReserveStatefulSwap(
 			return handleStatefulSwapError(streamer, NewSwapDeniedError("only the currency creator can buy initial tokens"))
 		}
 
-		expectedPurchaseQuarks, expectedFeeQuarks := s.conf.getNewCurrencyLaunchQuarks(ctx, transactionVersion)
+		expectedPurchaseQuarks, expectedFeeQuarks := s.conf.getNewCurrencyLaunchQuarks(ctx, solana.MessageVersion1)
 		purchaseCoreQuarks = expectedPurchaseQuarks
 
 		if common.IsCoreMint(fromMint) {
@@ -473,20 +474,17 @@ func (s *transactionServer) handleReserveStatefulSwap(
 		}
 
 		// The currency authority signs to initialize the currency within the
-		// purchase. Treasury-funded v0 transactions don't initialize it,
-		// because the launcher does so beforehand.
-		if common.IsCoreMint(fromMint) || transactionVersion == solana.MessageVersion1 {
-			// The VM is not supported yet, so we need to work around GetVmConfigForMint
-			destinationVaultRecord, err := s.data.GetKey(ctx, destinationCurrencyMetadataRecord.Authority)
-			if err != nil {
-				log.With(zap.Error(err)).Warn("failure getting destination vm authority vault record")
-				return handleStatefulSwapError(streamer, err)
-			}
-			destinationVmAuthority, err = common.NewAccountFromPrivateKeyString(destinationVaultRecord.PrivateKey)
-			if err != nil {
-				log.With(zap.Error(err)).Warn("invalid destination vm authority private key")
-				return handleStatefulSwapError(streamer, err)
-			}
+		// purchase. The VM is not supported yet, so we need to work around
+		// GetVmConfigForMint.
+		destinationVaultRecord, err := s.data.GetKey(ctx, destinationCurrencyMetadataRecord.Authority)
+		if err != nil {
+			log.With(zap.Error(err)).Warn("failure getting destination vm authority vault record")
+			return handleStatefulSwapError(streamer, err)
+		}
+		destinationVmAuthority, err = common.NewAccountFromPrivateKeyString(destinationVaultRecord.PrivateKey)
+		if err != nil {
+			log.With(zap.Error(err)).Warn("invalid destination vm authority private key")
+			return handleStatefulSwapError(streamer, err)
 		}
 	}
 
@@ -540,34 +538,18 @@ func (s *transactionServer) handleReserveStatefulSwap(
 
 	var swapHandler SwapHandler
 	if initializesMint && common.IsCoreMint(fromMint) {
-		if transactionVersion == solana.MessageVersion1 {
-			swapHandler, err = NewReserveCreateAndBuySwapHandler(
-				ctx,
-				s.data,
-				owner,
-				swapAuthority,
-				toMint,
-				initiateReserveSwapReq.SwapAmount,
-				initiateReserveSwapReq.FeeAmount,
-				selectedNonce,
-			)
-		} else {
-			swapHandler, err = NewReserveCreateAndBuyLegacySwapHandler(
-				ctx,
-				s.data,
-				owner,
-				toMint,
-				initiateReserveSwapReq.SwapAmount,
-				initiateReserveSwapReq.FeeAmount,
-				selectedNonce,
-			)
-		}
+		swapHandler, err = NewReserveCreateAndBuySwapHandler(
+			ctx,
+			s.data,
+			owner,
+			swapAuthority,
+			toMint,
+			initiateReserveSwapReq.SwapAmount,
+			initiateReserveSwapReq.FeeAmount,
+			selectedNonce,
+		)
 	} else if initializesMint {
-		newHandler := NewReserveTreasuryFundedCreateAndBuySwapHandler
-		if transactionVersion != solana.MessageVersion1 {
-			newHandler = NewReserveTreasuryFundedCreateAndBuyLegacySwapHandler
-		}
-		swapHandler, err = newHandler(
+		swapHandler, err = NewReserveTreasuryFundedCreateAndBuySwapHandler(
 			ctx,
 			s.data,
 			owner,
@@ -588,7 +570,6 @@ func (s *transactionServer) handleReserveStatefulSwap(
 			toMint,
 			initiateReserveSwapReq.SwapAmount,
 			selectedNonce,
-			transactionVersion,
 		)
 	} else if isBuy {
 		swapHandler = NewReserveBuySwapHandler(
@@ -599,7 +580,6 @@ func (s *transactionServer) handleReserveStatefulSwap(
 			initiateReserveSwapReq.SwapAmount,
 			initiateReserveSwapReq.FeeAmount,
 			selectedNonce,
-			transactionVersion,
 		)
 	} else {
 		swapHandler = NewReserveSellSwapHandler(
@@ -609,7 +589,6 @@ func (s *transactionServer) handleReserveStatefulSwap(
 			fromMint,
 			initiateReserveSwapReq.SwapAmount,
 			selectedNonce,
-			transactionVersion,
 		)
 	}
 	if err != nil {
@@ -1039,9 +1018,6 @@ func (s *transactionServer) handleStablecoinStatefulSwap(
 		selectedNonce.ReleaseIfNotReserved(ctx)
 	}()
 
-	transactionVersion := selectSwapTransactionVersion(initiateReq.TransactionVersion)
-	log = log.With(zap.String("selected_transaction_version", transactionVersion.String()))
-
 	swapHandler := NewCoinbaseStableSwapperSwapHandler(
 		s.data,
 		owner,
@@ -1052,7 +1028,6 @@ func (s *transactionServer) handleStablecoinStatefulSwap(
 		initiateStablecoinSwapReq.SwapAmount,
 		initiateStablecoinSwapReq.FeeAmount,
 		selectedNonce,
-		transactionVersion,
 	)
 
 	txn, err := makeStatefulSwapTransaction(ctx, swapHandler)

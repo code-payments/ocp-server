@@ -38,8 +38,9 @@ const (
 	SwapTreasuryOwnerPublicKeyConfigEnvName = envConfigPrefix + "SWAP_TREASURY_OWNER_PUBLIC_KEY"
 	defaultSwapTreasuryOwnerPublicKey       = "invalid" // Ensure something valid is set
 
-	// What a currency launch with a legacy or v0 initial purchase transaction
-	// is charged
+	// What a currency launch with a v0 initial purchase transaction is
+	// charged. New launches are v1, but swaps created before v0 was denied are
+	// still funded on these terms.
 	NewCurrencyPurchaseQuarksConfigEnvName = envConfigPrefix + "NEW_CURRENCY_PURCHASE_QUARKS"
 
 	NewCurrencyFeeQuarksConfigEnvName = envConfigPrefix + "NEW_CURRENCY_FEE_QUARKS"
