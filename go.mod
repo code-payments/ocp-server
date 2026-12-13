@@ -6,10 +6,10 @@ require (
 	filippo.io/edwards25519 v1.2.0
 	github.com/anyproto/go-slip10 v1.0.1
 	github.com/aws/aws-sdk-go-v2 v1.49.1
-	github.com/aws/aws-sdk-go-v2/credentials v1.21.9
+	github.com/aws/aws-sdk-go-v2/credentials v1.21.11
 	github.com/aws/aws-sdk-go-v2/feature/rds/auth v1.7.16
-	github.com/aws/aws-sdk-go-v2/service/dynamodb v1.74.5
-	github.com/aws/aws-sdk-go-v2/service/s3 v1.117.2
+	github.com/aws/aws-sdk-go-v2/service/dynamodb v1.75.1
+	github.com/aws/aws-sdk-go-v2/service/s3 v1.118.1
 	github.com/code-payments/code-vm-indexer v1.5.3
 	github.com/code-payments/ocp-protobuf-api v1.20.0
 	github.com/emirpasic/gods v1.18.1
@@ -38,7 +38,7 @@ require (
 	github.com/ybbus/jsonrpc v2.1.2+incompatible
 	go.uber.org/zap v1.28.0
 	golang.org/x/image v0.49.0
-	google.golang.org/grpc v1.85.1
+	google.golang.org/grpc v1.86.0
 	google.golang.org/protobuf v1.36.12
 )
 
