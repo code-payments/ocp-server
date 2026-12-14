@@ -1,6 +1,8 @@
 # AGENTS.md
 
-This repository provides the Open Code Protocol (OCP) server as a Go library. Applications import it, wire services from `ocp/rpc/` and workers from `ocp/worker/`, and run them with `grpc/app`. There is no server `main` here.
+This repository provides the Open Code Protocol (OCP) server as a Go library. Applications import it, wire services and workers, and use `grpc/app` for the application lifecycle. There is no server `main` here.
+
+Protocol-specific code lives under `ocp/`, with RPC services in `ocp/rpc/`, background workers in `ocp/worker/` and data stores in `ocp/data/`. When adding services, workers or stores, follow neighbouring implementations, including their configuration, metrics and testing patterns.
 
 If a task assignment explicitly specifies its own procedure (which checks to run, how to pin a dependency), follow it where it differs from the procedures here. It never loosens a safety rule in this file.
 
@@ -40,7 +42,7 @@ Require explicit, tested [delta rules](ocp/balance/delta.go) before accepting ne
 
 Enforce balance and account state predicates in database updates. Acquire row locks in deterministic order. Process-local locks only reduce contention. Follow the [store contract](ocp/data/balance/store.go) and [shared tests](ocp/data/balance/tests/tests.go) for lifecycle and concurrency rules. Check the [ledger tests](ocp/balance/ledger_test.go) for untracked accounts and missing records.
 
-Use integer quarks, including `uint64` for configured token amounts. Enforce mint-specific precision and bounds on individual amounts and totals. Check for overflow before arithmetic and signed conversions. Calculate ledger cost basis in signed `int64` micro-USD, allowing negative values. Preserve fee allocation, precision, rounding, tolerances and client calculation order. For core mint USD totals, sum quarks before dividing once by `CoreMintQuarksPerUnit`.
+Use integer quarks, including `uint64` for configured token amounts. Enforce mint-specific precision and bounds on individual amounts and totals. Check for overflow before arithmetic and signed conversions. Calculate ledger cost basis in signed `int64` micro-USD, allowing negative values. Never use floating-point arithmetic for USD amounts in the ledger. Preserve fee allocation, precision, rounding, tolerances and client calculation order. For core mint USD totals, sum quarks before dividing once by `CoreMintQuarksPerUnit`.
 
 ## RPCs and API contracts
 
@@ -48,7 +50,7 @@ Use integer quarks, including `uint64` for configured token amounts. Enforce min
 
 - Preserve each endpoint's validation, stream sequence, authentication and authorization. Verify signatures against the exact payload and required signers for requests, nested authorities and transactions as applicable. Use `ocp/auth` for signed requests. Include endpoint metrics.
 - Preserve integration gates. Verify which `ocp/integration/` hooks the consuming application supplies before relying on their enforcement. Apply the relevant antispam and AML checks, including intent-specific limits and exemptions.
-- Keep local intent simulation against cached state and validate external state separately. Respect each flow's nonce acquisition, reservation and release requirements or recent blockhash handling. Recheck compute budgets when changing instructions.
+- When changing transaction flows, preserve each flow's validation requirements, including required simulation and separate external-state checks, nonce or recent blockhash handling and compute-budget constraints.
 
 ## Workers and asynchronous processing
 
