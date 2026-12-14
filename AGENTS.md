@@ -1,6 +1,8 @@
 # AGENTS.md
 
-This repository provides the Open Code Protocol (OCP) server as a Go library. Applications import it, wire services from `ocp/rpc/` and workers from `ocp/worker/`, and run them with `grpc/app`. There is no server `main` here. Use `ocp/integration/` for application-specific policy, callbacks and task execution. The default `SubmitIntent` integration adds no restrictions and schedules no tasks. If the application schedules tasks, supply a `TaskExecutor`. The default executor fails every task so orphaned work surfaces.
+This repository provides the Open Code Protocol (OCP) server as a Go library. Applications import it, wire services from `ocp/rpc/` and workers from `ocp/worker/`, and run them with `grpc/app`. There is no server `main` here.
+
+Check which hooks the application supplies through `ocp/integration/`. The default `Antispam` and `Moderation` integrations allow everything. The default `SubmitIntent` integration adds no restrictions and schedules no tasks. If the application schedules tasks, supply a `TaskExecutor`. The default executor fails every task so orphaned work surfaces.
 
 If a task assignment explicitly specifies its own procedure (which checks to run, how to pin a dependency), follow it where it differs from the procedures here. It never loosens a safety rule in this file.
 
