@@ -2,6 +2,7 @@ package swap
 
 import (
 	"errors"
+	"math"
 	"time"
 )
 
@@ -137,6 +138,14 @@ func (r *Record) CopyTo(dst *Record) {
 	dst.CreatedAt = r.CreatedAt
 }
 
+// CheckedTotal returns the funding amount including fees if it fits within limit.
+func CheckedTotal(amount, fee, limit uint64) (uint64, bool) {
+	if amount > limit || fee > limit-amount {
+		return 0, false
+	}
+	return amount + fee, true
+}
+
 func (r *Record) Validate() error {
 	if len(r.SwapId) == 0 {
 		return errors.New("swap id is requried")
@@ -164,6 +173,11 @@ func (r *Record) Validate() error {
 
 	if r.SwapAmount == 0 {
 		return errors.New("swap amount is required")
+	}
+
+	// History stores the combined quantity in a signed BIGINT.
+	if _, ok := CheckedTotal(r.SwapAmount, r.FeeAmount, math.MaxInt64); !ok {
+		return errors.New("swap amount plus fee exceeds int64 range")
 	}
 
 	if len(r.FundingId) == 0 {
