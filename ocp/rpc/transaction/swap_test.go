@@ -4681,6 +4681,42 @@ func TestStatelessSwap_DependencyFailures(t *testing.T) {
 	}
 }
 
+func TestStatelessSwap_SourceLimit(t *testing.T) {
+	const limit = currency_util.MaxCoreMintQuarks
+
+	t.Run("at limit", func(t *testing.T) {
+		env, owner := newStatelessSwapFixture(t)
+		env.setUsdcBalance(t, owner, limit)
+		env.setCoinbaseLiquidity(t, common.CoreMintAccount, limit)
+		req := env.statelessSwapRequest(t, owner, limit)
+
+		before := env.swapSnapshot(t, []*common.Account{owner})
+		result := env.statelessSwap(t, req)
+		require.NoError(t, result.err)
+		require.NotNil(t, result.resp.GetSuccess(), "expected success, got %v", result.resp)
+		env.requireSubmitted(t, before, req, result)
+	})
+
+	for _, tc := range []struct {
+		name   string
+		amount uint64
+	}{
+		{"one over", limit + 1},
+		{"max uint64", math.MaxUint64},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env, owner := newStatelessSwapFixture(t, withAntispamChecks())
+			req := env.statelessSwapRequest(t, owner, tc.amount)
+
+			before := env.swapSnapshot(t, []*common.Account{owner})
+			result := env.statelessSwap(t, req)
+			result.requireDenied(t, "swap amount exceeds source mint limit")
+			assert.Empty(t, env.antispamIntegration.getCalls())
+			env.requireNothingSubmitted(t, before)
+		})
+	}
+}
+
 func TestStatelessSwap_Boundaries(t *testing.T) {
 	t.Run("exact balance", func(t *testing.T) {
 		env, owner := newStatelessSwapFixture(t)

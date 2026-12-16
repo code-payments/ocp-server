@@ -5,6 +5,7 @@ import (
 	"github.com/code-payments/ocp-server/ocp/common"
 	"github.com/code-payments/ocp-server/ocp/config"
 	"github.com/code-payments/ocp-server/solana/currencycreator"
+	"github.com/code-payments/ocp-server/usdc"
 )
 
 type SendLimit struct {
@@ -16,16 +17,20 @@ const (
 
 	SendLimitMultiplier = 20
 
-	// The most quarks a client may move in a single intent or action
+	// The most quarks a client may move in a single intent, action or swap
 	MaxCoreMintQuarks          = 1_000_000_000 * config.CoreMintQuarksPerUnit
+	MaxUSDCQuarks              = MaxCoreMintQuarks
 	MaxLaunchpadCurrencyQuarks = currencycreator.DefaultMintMaxQuarkSupply
 )
 
 // GetMaxQuarks returns the most quarks of a mint a client may move in a single
-// intent or action. Launchpad currencies are bounded by their max supply.
+// intent, action or swap. Launchpad currencies are bounded by their max supply.
 func GetMaxQuarks(mint *common.Account) uint64 {
 	if common.IsCoreMint(mint) {
 		return MaxCoreMintQuarks
+	}
+	if mint.PublicKey().ToBase58() == usdc.Mint {
+		return MaxUSDCQuarks
 	}
 	return MaxLaunchpadCurrencyQuarks
 }
