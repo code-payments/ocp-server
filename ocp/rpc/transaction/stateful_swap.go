@@ -179,6 +179,10 @@ func (s *transactionServer) handleReserveStatefulSwap(
 	if initiateReserveSwapReq.SwapAmount == 0 {
 		return handleStatefulSwapError(streamer, NewSwapValidationError("swap amount must be positive"))
 	}
+	totalQuarks, ok := swap.CheckedTotal(initiateReserveSwapReq.SwapAmount, initiateReserveSwapReq.FeeAmount, currency_util.GetMaxQuarks(fromMint))
+	if !ok {
+		return handleStatefulSwapError(streamer, NewSwapDeniedError("swap amount plus fee exceeds source mint limit"))
+	}
 
 	sourceVmConfig, err := common.GetVmConfigForMint(ctx, s.data, fromMint)
 	if err == common.ErrUnsupportedMint {
@@ -226,7 +230,7 @@ func (s *transactionServer) handleReserveStatefulSwap(
 			log.With(zap.Error(err)).Warn("failure getting owner source timelock vault balance")
 			return handleStatefulSwapError(streamer, err)
 		}
-		if balance < initiateReserveSwapReq.SwapAmount+initiateReserveSwapReq.FeeAmount {
+		if balance < totalQuarks {
 			return handleStatefulSwapError(streamer, NewSwapValidationError("insufficient balance"))
 		}
 	case transactionpb.FundingSource_FUNDING_SOURCE_EXTERNAL_WALLET:
@@ -277,7 +281,7 @@ func (s *transactionServer) handleReserveStatefulSwap(
 			log.With(zap.Error(err)).Warn("invalid coinbase order purchase amount")
 			return handleStatefulSwapError(streamer, NewSwapValidationError("coinbase order purchase amount is invalid"))
 		}
-		if orderQuarks != initiateReserveSwapReq.SwapAmount+initiateReserveSwapReq.FeeAmount {
+		if orderQuarks != totalQuarks {
 			return handleStatefulSwapError(streamer, NewSwapDeniedError("coinbase order purchase amount does not match swap amount"))
 		}
 	default:
@@ -444,7 +448,7 @@ func (s *transactionServer) handleReserveStatefulSwap(
 			if !bytes.Equal(exchangeDataMint.PublicKey().ToBytes(), fromMint.PublicKey().ToBytes()) {
 				return handleStatefulSwapError(streamer, NewSwapValidationError("full amount exchange data mint must be the source mint"))
 			}
-			if fullAmountExchangeData.Quarks != initiateReserveSwapReq.SwapAmount+initiateReserveSwapReq.FeeAmount {
+			if fullAmountExchangeData.Quarks != totalQuarks {
 				return handleStatefulSwapError(streamer, NewSwapValidationError("full amount exchange data quarks must be the full swap and fee amount"))
 			}
 			if fullAmountExchangeData.CoreMintFiatExchangeRate.ExchangeRate.CurrencyCode != string(currency_lib.USD) {
@@ -908,6 +912,10 @@ func (s *transactionServer) handleStablecoinStatefulSwap(
 	if initiateStablecoinSwapReq.SwapAmount == 0 {
 		return handleStatefulSwapError(streamer, NewSwapValidationError("swap amount must be positive"))
 	}
+	totalQuarks, ok := swap.CheckedTotal(initiateStablecoinSwapReq.SwapAmount, initiateStablecoinSwapReq.FeeAmount, currency_util.GetMaxQuarks(fromMint))
+	if !ok {
+		return handleStatefulSwapError(streamer, NewSwapDeniedError("swap amount plus fee exceeds source mint limit"))
+	}
 
 	expectedFeeQuarks := s.conf.createOnSendWithdrawalFeeQuarks.Get(ctx)
 	if initiateStablecoinSwapReq.FeeAmount != expectedFeeQuarks {
@@ -962,7 +970,7 @@ func (s *transactionServer) handleStablecoinStatefulSwap(
 		log.With(zap.Error(err)).Warn("failure getting owner source timelock vault balance")
 		return handleStatefulSwapError(streamer, err)
 	}
-	if ownerBalance < initiateStablecoinSwapReq.SwapAmount+initiateStablecoinSwapReq.FeeAmount {
+	if ownerBalance < totalQuarks {
 		return handleStatefulSwapError(streamer, NewSwapValidationError("insufficient balance"))
 	}
 

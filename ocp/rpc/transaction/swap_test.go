@@ -3597,6 +3597,114 @@ func TestStatefulSwap_Stablecoin_DependencyFailures(t *testing.T) {
 	}
 }
 
+func TestStatefulSwap_Reserve_TotalLimit(t *testing.T) {
+	const (
+		coreLimit = currency_util.MaxCoreMintQuarks
+		sellLimit = currency_util.MaxLaunchpadCurrencyQuarks
+		// Split the core limit into the purchase and its 1% buy fee.
+		buyAmount = coreLimit - coreLimit/101
+		buyFee    = coreLimit - buyAmount
+	)
+	require.Equal(t, currency_util.ExpectedBuyFeeQuarks(buyAmount), buyFee)
+
+	t.Run("buy with fee at limit", func(t *testing.T) {
+		f := newReserveSwapFixture(t)
+		owner := f.env.newFundedUser(t, coreLimit, f.launchpad1)
+		f.env.reserveTimelockMemory(t, owner, f.launchpad1)
+		req := f.env.reserveSwapRequest(t, owner, common.CoreMintAccount, f.launchpad1, buyAmount, buyFee)
+
+		before := f.env.swapSnapshot(t, []*common.Account{owner}, f.launchpad1)
+		result := f.env.statefulSwap(t, req)
+		f.env.requireSwapCreated(t, before, req, result, expectedSwapRecord(t, req, result, swap.StateCreated), nil)
+	})
+
+	t.Run("sell at limit", func(t *testing.T) {
+		f := newReserveSwapFixture(t)
+		vault := f.env.getVault(t, f.owner, f.launchpad1)
+		f.env.credit(t, vault, sellLimit-currencycreator.ToQuarks(reserveSwapLaunchpadBalance))
+		req := f.env.reserveSwapRequest(t, f.owner, f.launchpad1, common.CoreMintAccount, sellLimit, 0)
+
+		before := f.snapshot(t)
+		result := f.env.statefulSwap(t, req)
+		f.env.requireSwapCreated(t, before, req, result, expectedSwapRecord(t, req, result, swap.StateCreated), nil)
+	})
+
+	for _, tc := range []struct {
+		name    string
+		amount  uint64
+		fee     uint64
+		sell    bool
+		funding transactionpb.FundingSource
+	}{
+		{"buy one over", coreLimit + 1, 0, false, transactionpb.FundingSource_FUNDING_SOURCE_SUBMIT_INTENT},
+		{"buy fee one over", buyAmount, buyFee + 1, false, transactionpb.FundingSource_FUNDING_SOURCE_SUBMIT_INTENT},
+		{"sell one over", sellLimit + 1, 0, true, transactionpb.FundingSource_FUNDING_SOURCE_SUBMIT_INTENT},
+		{"sell fee one over", sellLimit, 1, true, transactionpb.FundingSource_FUNDING_SOURCE_SUBMIT_INTENT},
+		{"wrapped total", 1, math.MaxUint64, false, transactionpb.FundingSource_FUNDING_SOURCE_SUBMIT_INTENT},
+		{"external wallet", math.MaxInt64, currency_util.ExpectedBuyFeeQuarks(math.MaxInt64), false, transactionpb.FundingSource_FUNDING_SOURCE_EXTERNAL_WALLET},
+		{"before coinbase lookup", math.MaxUint64, 1, false, transactionpb.FundingSource_FUNDING_SOURCE_COINBASE_ONRAMP},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newReserveSwapFixture(t)
+			from, to := common.CoreMintAccount, f.launchpad1
+			if tc.sell {
+				from, to = to, from
+			}
+			req := f.env.reserveSwapRequest(t, f.owner, from, to, tc.amount, tc.fee)
+			req.reserve.FundingSource = tc.funding
+			switch tc.funding {
+			case transactionpb.FundingSource_FUNDING_SOURCE_EXTERNAL_WALLET:
+				req.reserve.FundingId = base58.Encode(make([]byte, ed25519.SignatureSize))
+			case transactionpb.FundingSource_FUNDING_SOURCE_COINBASE_ONRAMP:
+				req.reserve.FundingId = uuid.NewString()
+			}
+
+			before := f.snapshot(t)
+			result := f.env.statefulSwap(t, req)
+			result.requireDenied(t, "swap amount plus fee exceeds source mint limit")
+			require.Nil(t, result.serverParameters)
+			f.env.requireNoSwapChanges(t, before, result)
+		})
+	}
+}
+
+func TestStatefulSwap_Stablecoin_TotalLimit(t *testing.T) {
+	const limit = currency_util.MaxCoreMintQuarks
+	t.Run("at limit including withdrawal fee", func(t *testing.T) {
+		env, _ := newStablecoinSwapFixture(t)
+		owner := env.newFundedUser(t, limit)
+		req := env.stablecoinSwapRequest(t, owner, limit-withdrawalFeeQuarks)
+		env.setCoinbaseLiquidity(t, usdcAccount(t), 4*req.stablecoin.SwapAmount/3)
+
+		before := env.swapSnapshot(t, []*common.Account{owner})
+		result := env.statefulSwap(t, req)
+		env.requireSwapCreated(t, before, req, result, expectedSwapRecord(t, req, result, swap.StateCreated), nil)
+	})
+
+	for _, tc := range []struct {
+		name   string
+		amount uint64
+		fee    uint64
+	}{
+		{"amount one over", limit + 1, withdrawalFeeQuarks},
+		{"fee pushes total one over", limit - withdrawalFeeQuarks + 1, withdrawalFeeQuarks},
+		{"wrapped total", math.MaxUint64, withdrawalFeeQuarks},
+		{"before fee validation", 1, math.MaxUint64},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env, owner := newStablecoinSwapFixture(t)
+			req := env.stablecoinSwapRequest(t, owner, tc.amount)
+			req.stablecoin.FeeAmount = tc.fee
+
+			before := env.swapSnapshot(t, []*common.Account{owner})
+			result := env.statefulSwap(t, req)
+			result.requireDenied(t, "swap amount plus fee exceeds source mint limit")
+			require.Nil(t, result.serverParameters)
+			env.requireNoSwapChanges(t, before, result)
+		})
+	}
+}
+
 func TestStatefulSwap_Reserve_Boundaries(t *testing.T) {
 	t.Run("exact balance", func(t *testing.T) {
 		f := newReserveSwapFixture(t)
