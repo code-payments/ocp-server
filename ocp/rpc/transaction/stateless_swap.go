@@ -17,6 +17,7 @@ import (
 	"github.com/code-payments/ocp-server/grpc/client"
 	"github.com/code-payments/ocp-server/ocp/balance"
 	"github.com/code-payments/ocp-server/ocp/common"
+	currency_util "github.com/code-payments/ocp-server/ocp/currency"
 	"github.com/code-payments/ocp-server/ocp/data/swap"
 	"github.com/code-payments/ocp-server/ocp/data/timelock"
 	"github.com/code-payments/ocp-server/ocp/rpc"
@@ -136,6 +137,9 @@ func (s *transactionServer) handleStablecoinStatelessSwap(
 
 	if initiateStablecoinSwapReq.SwapAmount == 0 {
 		return handleStatelessSwapError(streamer, NewSwapValidationError("swap amount must be positive"))
+	}
+	if initiateStablecoinSwapReq.SwapAmount > currency_util.GetMaxQuarks(fromMint) {
+		return handleStatelessSwapError(streamer, NewSwapDeniedError("swap amount exceeds source mint limit"))
 	}
 
 	// The destination is the owner's VM Deposit ATA for to_mint, so to_mint must

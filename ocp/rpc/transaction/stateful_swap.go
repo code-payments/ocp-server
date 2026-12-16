@@ -179,7 +179,11 @@ func (s *transactionServer) handleReserveStatefulSwap(
 	if initiateReserveSwapReq.SwapAmount == 0 {
 		return handleStatefulSwapError(streamer, NewSwapValidationError("swap amount must be positive"))
 	}
-	totalQuarks, ok := swap.CheckedTotal(initiateReserveSwapReq.SwapAmount, initiateReserveSwapReq.FeeAmount, currency_util.GetMaxQuarks(fromMint))
+	maxQuarks := currency_util.GetMaxQuarks(fromMint)
+	if initiateReserveSwapReq.SwapAmount > maxQuarks {
+		return handleStatefulSwapError(streamer, NewSwapDeniedError("swap amount plus fee exceeds source mint limit"))
+	}
+	totalQuarks, ok := swap.CheckedTotal(initiateReserveSwapReq.SwapAmount, initiateReserveSwapReq.FeeAmount, maxQuarks)
 	if !ok {
 		return handleStatefulSwapError(streamer, NewSwapDeniedError("swap amount plus fee exceeds source mint limit"))
 	}
@@ -912,7 +916,11 @@ func (s *transactionServer) handleStablecoinStatefulSwap(
 	if initiateStablecoinSwapReq.SwapAmount == 0 {
 		return handleStatefulSwapError(streamer, NewSwapValidationError("swap amount must be positive"))
 	}
-	totalQuarks, ok := swap.CheckedTotal(initiateStablecoinSwapReq.SwapAmount, initiateStablecoinSwapReq.FeeAmount, currency_util.GetMaxQuarks(fromMint))
+	maxQuarks := currency_util.GetMaxQuarks(fromMint)
+	if initiateStablecoinSwapReq.SwapAmount > maxQuarks {
+		return handleStatefulSwapError(streamer, NewSwapDeniedError("swap amount plus fee exceeds source mint limit"))
+	}
+	totalQuarks, ok := swap.CheckedTotal(initiateStablecoinSwapReq.SwapAmount, initiateStablecoinSwapReq.FeeAmount, maxQuarks)
 	if !ok {
 		return handleStatefulSwapError(streamer, NewSwapDeniedError("swap amount plus fee exceeds source mint limit"))
 	}
