@@ -3,6 +3,7 @@ package tests
 import (
 	"context"
 	"fmt"
+	"math"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/code-payments/ocp-server/database/query"
+	"github.com/code-payments/ocp-server/ocp/config"
 	"github.com/code-payments/ocp-server/ocp/data/swap"
 )
 
@@ -17,6 +19,7 @@ func RunTests(t *testing.T, s swap.Store, teardown func()) {
 	for _, tf := range []func(t *testing.T, s swap.Store){
 		testReserveRoundTrip,
 		testStablecoinRoundTrip,
+		testSwapTotalLimit,
 		testUpdateHappyPath,
 		testUpdateStaleRecord,
 		testDuplicateFundingId,
@@ -154,6 +157,47 @@ func testStablecoinRoundTrip(t *testing.T, s swap.Store) {
 		actual, err = s.GetByFundingId(ctx, "test_funding_id")
 		require.NoError(t, err)
 		assertEquivalentRecords(t, &cloned, actual)
+	})
+}
+
+func testSwapTotalLimit(t *testing.T, s swap.Store) {
+	t.Run("testSwapTotalLimit", func(t *testing.T) {
+		ctx := context.Background()
+		record := &swap.Record{
+			SwapId:               "test_swap_id",
+			Kind:                 swap.KindReserve,
+			Owner:                "test_owner",
+			FromMint:             config.CoreMintPublicKeyString,
+			ToMint:               "test_to_mint",
+			FundingId:            "test_funding_id",
+			FundingSource:        swap.FundingSourceSubmitIntent,
+			Nonce:                "test_nonce",
+			Blockhash:            "test_blockhash",
+			ProofSignature:       "test_proof_signature",
+			TransactionSignature: "test_transaction_signature",
+			State:                swap.StateCreated,
+			FeeAmount:            1,
+		}
+
+		for _, amount := range []uint64{math.MaxInt64, math.MaxUint64} {
+			record.SwapAmount = amount
+			require.Error(t, s.Save(ctx, record))
+			_, err := s.GetById(ctx, record.SwapId)
+			require.ErrorIs(t, err, swap.ErrNotFound)
+		}
+
+		// Storage accepts the signed limit even above the RPC's mint limit.
+		record.SwapAmount = math.MaxInt64 - 1
+		require.NoError(t, s.Save(ctx, record))
+
+		invalid := record.Clone()
+		invalid.FeeAmount++
+		invalid.State = swap.StateFunding
+		require.Error(t, s.Save(ctx, &invalid))
+		stored, err := s.GetById(ctx, record.SwapId)
+		require.NoError(t, err)
+		assertEquivalentRecords(t, record, stored)
+		assert.Equal(t, record.Version, stored.Version)
 	})
 }
 
