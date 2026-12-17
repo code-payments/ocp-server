@@ -1832,7 +1832,7 @@ func (e *testEnv) setSwapTransactionVersion(t *testing.T, swapRecord *swap.Recor
 	ixn := memo.Instruction("swap")
 
 	txn := solana.NewV0Transaction(payer, nil, []solana.Instruction{ixn})
-	if selectSwapTransactionVersion(transactionVersion) == solana.MessageVersion1 {
+	if transactionVersion == 1 {
 		var err error
 		txn, err = solana.NewV1Transaction(payer, solana.TransactionConfig{
 			ComputeUnitLimit:            pointer.Uint32(1_000),
